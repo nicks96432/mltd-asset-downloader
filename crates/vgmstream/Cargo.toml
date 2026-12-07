@@ -1,6 +1,7 @@
 [package]
 name = "vgmstream"
 version = "0.2.1"
+homepage = "https://vgmstream.org/"
 edition.workspace = true
 repository.workspace = true
 license.workspace = true
