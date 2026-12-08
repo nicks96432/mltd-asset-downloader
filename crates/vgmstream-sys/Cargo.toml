@@ -1,15 +1,11 @@
 [package]
+name = "vgmstream-sys"
+version = "0.2.0-vgmstream-r2168-26-g68021534"
 edition.workspace = true
-homepage.workspace = true
+homepage = "https://vgmstream.org/"
+repository.workspace = true
 license.workspace = true
 links = "vgmstream"
-name = "vgmstream-sys"
-repository.workspace = true
-version = "0.2.0-vgmstream-r2168-26-g68021534"
-
-[build-dependencies]
-bindgen = "0.73.2"
-cmake = "0.1.58"
 
 [features]
 default = []
@@ -22,3 +18,7 @@ mpeg = []
 speex = []
 static = []
 vorbis = []
+
+[build-dependencies]
+bindgen = "0.73.2"
+cmake = "0.1.58"

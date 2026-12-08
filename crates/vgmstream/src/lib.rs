@@ -455,6 +455,14 @@ impl VgmStream {
         Ok(buf)
     }
 
+    /// Returns `true` when the stream is done, so that [`Self::render`] must not be called again.
+    ///
+    /// This is never `true` if the stream plays forever.
+    #[must_use]
+    pub fn done(&self) -> bool {
+        unsafe { self.as_ref().decoder.as_ref() }.is_some_and(|decoder| decoder.done)
+    }
+
     /// Same as [`Self::render`], but fills some external buffer (also updates lib->decoder attributes)
     ///
     /// It decodes `buf.len() / sample_size / input_channels` samples. Note that may return less than
