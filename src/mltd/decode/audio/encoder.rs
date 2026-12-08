@@ -320,12 +320,20 @@ impl<'a> Encoder<'a> {
     /// Gets the next chunk of decoded audio from vgmstream, in the original sample format.
     ///
     /// Returns `None` if there is no more audio data.
-    fn read_input_frame(&mut self) -> Option<ffmpeg_next::frame::Audio> {
+    fn read_input_frame(&mut self) -> Result<Option<ffmpeg_next::frame::Audio>, vgmstream::Error> {
         let sample_bytes =
             self.from_sample_format.bytes() * self.from_channel_layout.channels() as usize;
 
-        // vgmstream returns an error after the end of the stream.
-        let buf = self.vgmstream.render().ok().filter(|buf| !buf.is_empty())?;
+        // vgmstream can return an empty buffer before the end of the stream.
+        let buf = loop {
+            if self.vgmstream.done() {
+                return Ok(None);
+            }
+            let buf = self.vgmstream.render()?;
+            if !buf.is_empty() {
+                break buf;
+            }
+        };
         let samples = buf.len() / sample_bytes;
         let len = samples * sample_bytes;
 
@@ -337,7 +345,7 @@ impl<'a> Encoder<'a> {
         frame.data_mut(0)[..len].copy_from_slice(&buf[..len]);
         frame.set_rate(self.from_sample_rate as u32);
 
-        Some(frame)
+        Ok(Some(frame))
     }
 
     /// Number of bytes for one sample in one plane of the encoder sample format.
@@ -449,7 +457,7 @@ impl<'a> Encoder<'a> {
 
         loop {
             while !input_done && self.buffered_samples() < self.frame_size {
-                if let Some(input) = self.read_input_frame() {
+                if let Some(input) = self.read_input_frame()? {
                     self.resample(Some(&input)).map_err(ffmpeg_error)?;
                 } else {
                     self.resample(None).map_err(ffmpeg_error)?;
