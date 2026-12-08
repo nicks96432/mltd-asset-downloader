@@ -2,8 +2,8 @@
 #![allow(unsafe_code, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 
 use std::collections::VecDeque;
-use std::ffi::c_uint;
-use std::path::Path;
+use std::ffi::{CString, c_uint};
+use std::path::{Path, PathBuf};
 
 use ffmpeg_next::Rescale;
 use ffmpeg_next::codec::Capabilities;
@@ -72,6 +72,9 @@ pub struct Encoder<'a> {
 
     /// Number of samples per channel sent to the encoder.
     pub sample_count: i64,
+
+    /// Path of the output file.
+    pub output_path: PathBuf,
 
     /// Resampled audio data that is not encoded yet, one queue for each plane.
     buffer: Vec<VecDeque<u8>>,
@@ -178,6 +181,29 @@ impl<'a> Encoder<'a> {
         };
         let output_path = output_dir.as_ref().join(&output_filename);
 
+        let output_format_flags = guess_output_format_flags(&output_filename)?;
+        if output_format_flags.contains(ffmpeg_next::format::Flags::GLOBAL_HEADER) {
+            let flag = ffmpeg_next::codec::Flags::from_bits(
+                unsafe { *encoder.as_mut_ptr() }.flags as c_uint,
+            )
+            .ok_or_else(|| AudioDecodeError::ffmpeg("invalid encoder flags", None))?;
+            encoder.set_flags(flag | ffmpeg_next::codec::Flags::GLOBAL_HEADER);
+        }
+
+        let encoder = match output_options.ffmpeg_options {
+            Some(ref o) => encoder.open_with(o.clone()),
+            None => encoder.open(),
+        }
+        .map_err(|e| AudioDecodeError::ffmpeg("failed to open encoder", Some(e)))?;
+
+        let (frame_size, small_last_frame) = Self::frame_size_of(&encoder)?;
+
+        let resampler = ffmpeg_next::software::resampler(
+            (from_sample_format, from_channel_layout, fmt.sample_rate as u32),
+            (encoder.format(), encoder.channel_layout(), encoder.rate()),
+        )
+        .map_err(|e| AudioDecodeError::ffmpeg("failed to create resampler", Some(e)))?;
+
         tracing::info!(output_path = %output_path.display(), "writing audio");
         if fmt.loop_flag {
             tracing::info!(
@@ -197,31 +223,11 @@ impl<'a> Encoder<'a> {
             )
             .map_err(|e| AudioDecodeError::ffmpeg("failed to open output", Some(e)))?;
 
-        if output.format().flags().contains(ffmpeg_next::format::Flags::GLOBAL_HEADER) {
-            let flag = ffmpeg_next::codec::Flags::from_bits(
-                unsafe { *encoder.as_mut_ptr() }.flags as c_uint,
-            )
-            .ok_or_else(|| AudioDecodeError::ffmpeg("invalid encoder flags", None))?;
-            encoder.set_flags(flag | ffmpeg_next::codec::Flags::GLOBAL_HEADER);
+        if let Err(e) = output.add_stream_with(encoder.as_ref()) {
+            drop(output);
+            remove_output_file(&output_path);
+            return Err(AudioDecodeError::ffmpeg("failed to add stream", Some(e)).into());
         }
-
-        let encoder = match output_options.ffmpeg_options {
-            Some(ref o) => encoder.open_with(o.clone()),
-            None => encoder.open(),
-        }
-        .map_err(|e| AudioDecodeError::ffmpeg("failed to open encoder", Some(e)))?;
-
-        let _ = output
-            .add_stream_with(encoder.as_ref())
-            .map_err(|e| AudioDecodeError::ffmpeg("failed to add stream", Some(e)));
-
-        let (frame_size, small_last_frame) = Self::frame_size_of(&encoder)?;
-
-        let resampler = ffmpeg_next::software::resampler(
-            (from_sample_format, from_channel_layout, fmt.sample_rate as u32),
-            (encoder.format(), encoder.channel_layout(), encoder.rate()),
-        )
-        .map_err(|e| AudioDecodeError::ffmpeg("failed to create resampler", Some(e)))?;
 
         let planes = if encoder.format().is_planar() { encoder.channels() as usize } else { 1 };
 
@@ -237,6 +243,7 @@ impl<'a> Encoder<'a> {
             frame_size,
             small_last_frame,
             sample_count: 0,
+            output_path,
             buffer: vec![VecDeque::new(); planes],
         })
     }
@@ -449,6 +456,8 @@ impl<'a> Encoder<'a> {
 
     /// Encodes the audio streams.
     ///
+    /// The output file is removed if encoding fails.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::ErrorKind::AudioDecode`] if encoding failed.
@@ -467,11 +476,22 @@ impl<'a> Encoder<'a> {
     ///     ffmpeg_options: None,
     /// };
     ///
-    /// let mut encoder =
-    ///     Encoder::open(Path::new("test.acb"), 0, Path::new("output"), &options).unwrap();
+    /// let encoder = Encoder::open(Path::new("test.acb"), 0, Path::new("output"), &options).unwrap();
     /// encoder.encode().unwrap();
     /// ```
-    pub fn encode(&mut self) -> Result<()> {
+    pub fn encode(mut self) -> Result<()> {
+        if let Err(e) = self.write_all() {
+            let output_path = std::mem::take(&mut self.output_path);
+            // The output file must be closed before it can be removed on windows
+            drop(self);
+            remove_output_file(&output_path);
+            return Err(e);
+        }
+
+        Ok(())
+    }
+
+    fn write_all(&mut self) -> Result<()> {
         match self.options {
             Some(ref o) => self.output.write_header_with(o.clone()).map(|_| ()),
             None => self.output.write_header().map(|_| ()),
@@ -486,6 +506,28 @@ impl<'a> Encoder<'a> {
 
         Ok(())
     }
+}
+
+/// Removes an incomplete output file, and logs a warning if it cannot be removed.
+fn remove_output_file(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        tracing::warn!(output_path = %path.display(), error = %e, "failed to remove incomplete output");
+    }
+}
+
+/// Gets the flags of the output format that `FFmpeg` selects for `filename`.
+fn guess_output_format_flags(filename: &str) -> Result<ffmpeg_next::format::Flags> {
+    let filename = CString::new(filename)
+        .map_err(|_| AudioDecodeError::ffmpeg("output filename contains a NUL byte", None))?;
+
+    let format = unsafe {
+        ffmpeg_next::ffi::av_guess_format(std::ptr::null(), filename.as_ptr(), std::ptr::null())
+    };
+    // SAFETY: av_guess_format returns NULL or a pointer to a static output format.
+    let format = unsafe { format.as_ref() }
+        .ok_or_else(|| AudioDecodeError::ffmpeg("unknown output format", None))?;
+
+    Ok(ffmpeg_next::format::Flags::from_bits_truncate(format.flags))
 }
 
 const fn to_ffmpeg_sample(value: vgmstream::SampleFormat) -> Sample {
@@ -598,7 +640,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
 
-        let mut encoder = Encoder::open(
+        let encoder = Encoder::open(
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")),
             0,
             dir.path(),
@@ -653,13 +695,28 @@ mod tests {
         let mut options = ffmpeg_next::Dictionary::new();
         options.set("ar", "48000");
 
-        let mut encoder = open_test_encoder(dir.path(), "pcm_s16le", "wav", Some(options)).unwrap();
+        let encoder = open_test_encoder(dir.path(), "pcm_s16le", "wav", Some(options)).unwrap();
         assert_eq!(encoder.encoder.rate(), 48000);
         encoder.encode().unwrap();
 
         // 20 seconds of 16-bit stereo audio at 48 kHz, after the 78-byte header
         let len = std::fs::metadata(dir.child("song3_00test_bgm.wav").path()).unwrap().len();
         assert!((len - 78).abs_diff(20 * 48000 * 4) < 4 * 64, "unexpected output size {len}");
+    }
+
+    #[test]
+    fn test_encoder_failure_leaves_no_file() {
+        init_test_logger();
+
+        let dir = TempDir::new().unwrap();
+        // pcm_s16le cannot be stored in an MP3 file
+        let result =
+            open_test_encoder(dir.path(), "pcm_s16le", "mp3", None).and_then(Encoder::encode);
+        assert!(result.is_err());
+
+        assert!(open_test_encoder(dir.path(), "pcm_s16le", "unknown_ext", None).is_err());
+
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

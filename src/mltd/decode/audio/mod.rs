@@ -73,14 +73,10 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
                 ffmpeg_options: Some(ffmpeg_options),
             };
 
-            let mut encoder = Encoder::open(path, i, output_dir, &output_options)?;
-            encoder.encode()?;
-
-            Ok(())
+            Encoder::open(path, i, output_dir, &output_options)?.encode()
         })
         .collect();
 
-    // report every failed subsong, but only fail once
     let mut first_error = None;
     for result in results {
         if let Err(e) = result {
