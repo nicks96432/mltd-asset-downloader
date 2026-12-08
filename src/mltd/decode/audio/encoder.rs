@@ -92,6 +92,12 @@ pub struct EncoderOutputOptions<'a> {
     /// `FFmpeg` codec format.
     pub format: &'a str,
 
+    /// Whether to add the subsong index to the stream name in the output filename.
+    ///
+    /// Set this if other subsongs of the same file have the same stream name, so that the
+    /// output files do not overwrite each other.
+    pub append_index: bool,
+
     /// `FFmpeg` codec and format options.
     pub ffmpeg_options: Option<ffmpeg_next::Dictionary<'a>>,
 }
@@ -123,6 +129,7 @@ impl<'a> Encoder<'a> {
     ///     prefix: "test",
     ///     codec: "pcm_s16le",
     ///     format: "wav",
+    ///     append_index: false,
     ///     ffmpeg_options: None,
     /// };
     ///
@@ -177,6 +184,9 @@ impl<'a> Encoder<'a> {
 
         let output_filename = match fmt.stream_name.as_str() {
             "" => format!("{}_{}.{}", output_options.prefix, subsong_index, output_options.format),
+            name if output_options.append_index => {
+                format!("{}_{}.{}", name, subsong_index, output_options.format)
+            }
             name => format!("{}.{}", name, output_options.format),
         };
         let output_path = output_dir.as_ref().join(&output_filename);
@@ -473,6 +483,7 @@ impl<'a> Encoder<'a> {
     ///     prefix: "test",
     ///     codec: "pcm_s16le",
     ///     format: "wav",
+    ///     append_index: false,
     ///     ffmpeg_options: None,
     /// };
     ///
@@ -648,6 +659,7 @@ mod tests {
                 prefix: "song3_00test",
                 codec: "pcm_s16le",
                 format: "wav",
+                append_index: false,
                 ffmpeg_options: None,
             },
         )
@@ -672,6 +684,7 @@ mod tests {
                 prefix: "song3_00test",
                 codec,
                 format,
+                append_index: false,
                 ffmpeg_options: options,
             },
         )
