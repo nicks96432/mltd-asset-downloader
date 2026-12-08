@@ -149,7 +149,7 @@ pedantic = "warn"
 restriction = "warn"
 
 [workspace]
-members = ["crates/vgmstream", "crates/vgmstream-sys"]
+members = ["crates/mltd-wasm", "crates/vgmstream", "crates/vgmstream-sys"]
 
 [workspace.package]
 edition = "2024"
@@ -164,6 +164,10 @@ strip = true
 lto = "thin"
 panic = "unwind"
 codegen-units = 20
+
+# wasm-bindgen reads the target_features custom section, which strip removes
+[profile.release.package.mltd-wasm]
+strip = false
 
 # UnityFS v6 header fix (jakobhellermann/RustyAssetBundleEXtractor#1)
 [patch.crates-io]

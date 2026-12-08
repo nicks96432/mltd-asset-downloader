@@ -87,3 +87,41 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  wasm:
+    name: Wasm
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: true
+
+      - uses: $/.github/actions/setup-build-env
+        with:
+          ffmpeg: "false"
+
+      - name: Install wasm target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build -p mltd-wasm --release --target wasm32-unknown-unknown
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      # the CLI version must match the wasm-bindgen crate in Cargo.lock
+      - name: Install wasm-bindgen
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          cargo binstall --no-confirm "wasm-bindgen-cli@$version"
+
+      - name: Generate bindings
+        run: wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/mltd_wasm.wasm
+
+      - name: Smoke test
+        run: node crates/mltd-wasm/smoke.cjs pkg tests
