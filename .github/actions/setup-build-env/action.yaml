@@ -21,9 +21,9 @@ runs:
       shell: bash
       run: |
         if [ "${{ runner.arch }}" = "ARM64" ]; then
-          name=ffmpeg-n9.1-latest-winarm64-lgpl-shared-9.0
+          name=ffmpeg-n9.1-latest-winarm64-lgpl-shared-9.1
         else
-          name=ffmpeg-n9.1-latest-win64-lgpl-shared-9.0
+          name=ffmpeg-n9.1-latest-win64-lgpl-shared-9.1
         fi
 
         echo "name=$name" >> "$GITHUB_OUTPUT"
