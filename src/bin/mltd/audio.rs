@@ -18,7 +18,7 @@ pub struct AudioArgs {
     ///
     /// This option is unused in lossless codecs, such as `pcm_s16le` and `flac`.
     #[arg(long = "audio-bitrate", value_name = "BITRATE", display_order = 2)]
-    #[arg(default_value = "320k", value_parser = parse_bit_rate)]
+    #[arg(value_parser = parse_bit_rate)]
     pub bit_rate: Option<usize>,
 
     /// Arguments to pass to ffmpeg encoder for audio output
