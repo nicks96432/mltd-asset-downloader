@@ -83,7 +83,10 @@ impl MatsuriApiClient {
     /// ```
     #[must_use]
     pub fn new() -> Self {
-        let client = ClientBuilder::new().zstd(true).https_only(true).build().unwrap();
+        let builder = ClientBuilder::new();
+        #[cfg(not(target_family = "wasm"))]
+        let builder = builder.zstd(true).https_only(true);
+        let client = builder.build().unwrap();
         Self { client }
     }
 
