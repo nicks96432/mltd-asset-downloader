@@ -521,21 +521,40 @@ fn to_ffmpeg_channel_layout(
     }
 }
 
+/// Chooses the supported sample format that is closest to `wanted`.
+///
+/// An empty `supported` list means the encoder does not say which formats it supports.
 fn choose_sample_fmt(supported: &[Sample], wanted: Sample) -> Sample {
-    if supported.contains(&wanted) {
+    if supported.is_empty() || supported.contains(&wanted) {
         return wanted;
     }
 
-    // Try to find the closest supported format
-    let closest = supported
+    let is_float = |fmt: Sample| matches!(fmt.packed(), Sample::F32(_) | Sample::F64(_));
+
+    // Order of preference:
+    // 1. same sample type (packed or planar)
+    // 2. same kind (integer or float)
+    // 3. no loss of precision
+    // 4. the closest size.
+    let closest = *supported
         .iter()
-        .map(|fmt| (wanted.bytes().abs_diff(fmt.bytes()), fmt))
-        .min_by_key(|(diff, _)| *diff)
-        .unwrap();
+        .min_by_key(|fmt| {
+            (
+                fmt.packed() != wanted.packed(),
+                is_float(**fmt) != is_float(wanted),
+                fmt.bytes() < wanted.bytes(),
+                fmt.bytes().abs_diff(wanted.bytes()),
+            )
+        })
+        .expect("supported is not empty");
 
-    tracing::warn!(original = ?wanted, ?supported, closest = ?closest.1, "original sample format not supported, using closest");
+    if closest.packed() == wanted.packed() {
+        tracing::debug!(original = ?wanted, ?closest, "using the other sample layout");
+    } else {
+        tracing::warn!(original = ?wanted, ?supported, ?closest, "original sample format not supported, using closest");
+    }
 
-    *closest.1
+    closest
 }
 
 /// Chooses the supported sample rate that is closest to `wanted`.
@@ -641,6 +660,23 @@ mod tests {
         // 20 seconds of 16-bit stereo audio at 48 kHz, after the 78-byte header
         let len = std::fs::metadata(dir.child("song3_00test_bgm.wav").path()).unwrap().len();
         assert!((len - 78).abs_diff(20 * 48000 * 4) < 4 * 64, "unexpected output size {len}");
+    }
+
+    #[test]
+    fn test_choose_sample_fmt() {
+        use ffmpeg_next::format::sample::Type::{Packed, Planar};
+
+        let mp3 = [Sample::I32(Planar), Sample::F32(Planar), Sample::I16(Planar)];
+        assert_eq!(choose_sample_fmt(&mp3, Sample::F32(Packed)), Sample::F32(Planar));
+        assert_eq!(choose_sample_fmt(&mp3, Sample::I16(Packed)), Sample::I16(Planar));
+
+        let flac = [Sample::I16(Packed), Sample::I32(Packed)];
+        assert_eq!(choose_sample_fmt(&flac, Sample::F32(Packed)), Sample::I32(Packed));
+
+        let aac = [Sample::F32(Planar)];
+        assert_eq!(choose_sample_fmt(&aac, Sample::I16(Packed)), Sample::F32(Planar));
+
+        assert_eq!(choose_sample_fmt(&[], Sample::I16(Packed)), Sample::I16(Packed));
     }
 
     #[test]
