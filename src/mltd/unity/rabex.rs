@@ -271,6 +271,26 @@ impl RabexExtractor {
         let type_trees = Arc::new(TypeTreeCache::new(TpkTypeTreeBlob::embedded()));
         (0..count).map(|_| Self { type_trees: Arc::clone(&type_trees) }).collect()
     }
+
+    /// Loads an Unity asset bundle from bytes in memory.
+    ///
+    /// # Errors
+    ///
+    /// This method fails if the bytes are not a valid Unity asset bundle.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use mltd::unity::{Bundle, RabexExtractor};
+    ///
+    /// let bytes = std::fs::read("tests/test_text.unity3d").unwrap();
+    /// let extractor = RabexExtractor::new();
+    /// let bundle = extractor.load_bytes(bytes).unwrap();
+    /// assert!(!bundle.objects().is_empty());
+    /// ```
+    pub fn load_bytes(&self, bytes: Vec<u8>) -> Result<RabexBundle<'_>> {
+        RabexBundle::from_bytes(&self.type_trees, bytes, None)
+    }
 }
 
 impl Extractor for RabexExtractor {
@@ -292,7 +312,11 @@ pub struct RabexBundle<'a> {
 impl<'a> RabexBundle<'a> {
     fn open(type_trees: &'a TypeTrees, path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(|e| Repr::io("read bundle", Some(path), e))?;
-        tracing::trace!(path = %path.display(), bytes = bytes.len(), "opening bundle");
+        Self::from_bytes(type_trees, bytes, Some(path))
+    }
+
+    fn from_bytes(type_trees: &'a TypeTrees, bytes: Vec<u8>, path: Option<&Path>) -> Result<Self> {
+        tracing::trace!(path = ?path, bytes = bytes.len(), "opening bundle");
         // rabex panics on the other signatures (UnityWeb, UnityRaw, ...) instead of returning an error
         if !bytes.starts_with(b"UnityFS\0") {
             return Err(UnityError::NotUnityFs.into());
@@ -313,7 +337,7 @@ impl<'a> RabexBundle<'a> {
         for entry in reader.serialized_files() {
             let data = reader
                 .read_at_entry(entry)
-                .map_err(|e| Repr::io("decompress bundle file", Some(path), e))?;
+                .map_err(|e| Repr::io("decompress bundle file", path, e))?;
 
             let file = SerializedFile::from_reader(&mut Cursor::new(&data))
                 .map_err(|e| UnityError::corrupted("parse serialized file", e))?;
