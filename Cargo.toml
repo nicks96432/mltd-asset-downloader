@@ -1,6 +1,6 @@
 [package]
 name = "mltd"
-version = "3.0.0-beta.1"
+version = "3.0.0-beta.2"
 edition = { workspace = true }
 rust-version = "1.96"
 description = "A CLI made for assets in THE iDOLM@STER® MILLION LIVE! THEATER DAYS (MLTD)"
