@@ -124,4 +124,4 @@ jobs:
         run: wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/mltd_wasm.wasm
 
       - name: Smoke test
-        run: node crates/mltd-wasm/smoke.cjs pkg tests
+        run: node crates/mltd-wasm/tests/test.cjs pkg tests
