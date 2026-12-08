@@ -98,6 +98,11 @@ pub struct EncoderOutputOptions<'a> {
     /// output files do not overwrite each other.
     pub append_index: bool,
 
+    /// Encoder bit rate in bits per second, or `None` for the codec default.
+    ///
+    /// This option is unused in lossless codecs, such as `pcm_s16le` and `flac`.
+    pub bit_rate: Option<usize>,
+
     /// `FFmpeg` codec and format options.
     pub ffmpeg_options: Option<ffmpeg_next::Dictionary<'a>>,
 }
@@ -130,6 +135,7 @@ impl<'a> Encoder<'a> {
     ///     codec: "pcm_s16le",
     ///     format: "wav",
     ///     append_index: false,
+    ///     bit_rate: None,
     ///     ffmpeg_options: None,
     /// };
     ///
@@ -177,8 +183,9 @@ impl<'a> Encoder<'a> {
         tracing::trace!(?supported_rates);
 
         encoder.set_format(choose_sample_fmt(&supported_formats, from_sample_format));
-        encoder.set_bit_rate(320_000);
-        encoder.set_compression(Some(12));
+        if let Some(bit_rate) = output_options.bit_rate {
+            encoder.set_bit_rate(bit_rate);
+        }
         encoder.set_rate(choose_sample_rate(&supported_rates, fmt.sample_rate));
         encoder.set_channel_layout(from_channel_layout);
 
@@ -492,6 +499,7 @@ impl<'a> Encoder<'a> {
     ///     codec: "pcm_s16le",
     ///     format: "wav",
     ///     append_index: false,
+    ///     bit_rate: None,
     ///     ffmpeg_options: None,
     /// };
     ///
@@ -668,6 +676,7 @@ mod tests {
                 codec: "pcm_s16le",
                 format: "wav",
                 append_index: false,
+                bit_rate: None,
                 ffmpeg_options: None,
             },
         )
@@ -693,6 +702,7 @@ mod tests {
                 codec,
                 format,
                 append_index: false,
+                bit_rate: None,
                 ffmpeg_options: options,
             },
         )

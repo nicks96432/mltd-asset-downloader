@@ -21,13 +21,21 @@ pub struct AudioOptions {
     /// `FFmpeg` codec name.
     pub codec: String,
 
+    /// Encoder bit rate in bits per second, or `None` for the codec default.
+    pub bit_rate: Option<usize>,
+
     /// `FFmpeg` codec and format options.
     pub ffmpeg_args: Vec<(String, String)>,
 }
 
 impl Default for AudioOptions {
     fn default() -> Self {
-        Self { format: "wav".to_owned(), codec: "pcm_s16le".to_owned(), ffmpeg_args: Vec::new() }
+        Self {
+            format: "wav".to_owned(),
+            codec: "pcm_s16le".to_owned(),
+            bit_rate: Some(320_000),
+            ffmpeg_args: Vec::new(),
+        }
     }
 }
 
@@ -75,6 +83,7 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
                 codec: &options.codec,
                 format: &options.format,
                 append_index: duplicated[i],
+                bit_rate: options.bit_rate,
                 ffmpeg_options: Some(ffmpeg_options),
             };
 
