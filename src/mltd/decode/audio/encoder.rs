@@ -1,14 +1,13 @@
 //! Audio transcoding using vgmstream and ffmpeg.
-
 #![allow(unsafe_code, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 
 use std::collections::VecDeque;
-use std::ffi::{c_int, c_uint};
+use std::ffi::c_uint;
 use std::path::Path;
 
 use ffmpeg_next::Rescale;
+use ffmpeg_next::codec::Capabilities;
 use ffmpeg_next::format::Sample;
-use ffmpeg_next::packet::Mut;
 use thiserror::Error as ThisError;
 use vgmstream::{StreamFile, VgmStream};
 
@@ -65,17 +64,17 @@ pub struct Encoder<'a> {
     /// `FFmpeg` resampler context.
     pub resampler: ffmpeg_next::software::resampling::Context,
 
-    /// `FFmpeg` audio frame.
-    pub frame: ffmpeg_next::frame::Audio,
+    /// Number of samples per channel in each frame sent to the encoder.
+    pub frame_size: usize,
 
-    /// Audio sample count.
+    /// Whether the encoder accepts a last frame shorter than [`Self::frame_size`].
+    pub small_last_frame: bool,
+
+    /// Number of samples per channel sent to the encoder.
     pub sample_count: i64,
 
-    /// Audio next presentation timestamp.
-    pub next_pts: i64,
-
-    /// Fifo for audio data.
-    fifo: VecDeque<u8>,
+    /// Resampled audio data that is not encoded yet, one queue for each plane.
+    buffer: Vec<VecDeque<u8>>,
 }
 
 /// Audio encoder output options.
@@ -164,10 +163,13 @@ impl<'a> Encoder<'a> {
         let from_sample_format = to_ffmpeg_sample(fmt.sample_format);
         let from_channel_layout = to_ffmpeg_channel_layout(fmt.channel_layout)?;
 
+        let supported_rates: Vec<_> = codec.rates().map_or_else(Vec::new, Iterator::collect);
+        tracing::trace!(?supported_rates);
+
         encoder.set_format(choose_sample_fmt(&supported_formats, from_sample_format));
         encoder.set_bit_rate(320_000);
         encoder.set_compression(Some(12));
-        encoder.set_rate(fmt.sample_rate);
+        encoder.set_rate(choose_sample_rate(&supported_rates, fmt.sample_rate));
         encoder.set_channel_layout(from_channel_layout);
 
         let output_filename = match fmt.stream_name.as_str() {
@@ -210,34 +212,18 @@ impl<'a> Encoder<'a> {
         .map_err(|e| AudioDecodeError::ffmpeg("failed to open encoder", Some(e)))?;
 
         let _ = output
-            .add_stream_with(&encoder.0.0.0)
+            .add_stream_with(encoder.as_ref())
             .map_err(|e| AudioDecodeError::ffmpeg("failed to add stream", Some(e)));
 
-        let frame_size = if encoder
-            .codec()
-            .ok_or_else(|| AudioDecodeError::ffmpeg("encoder does not have a codec", None))?
-            .capabilities()
-            .intersects(ffmpeg_next::codec::Capabilities::VARIABLE_FRAME_SIZE)
-        {
-            tracing::trace!(
-                "variable frame size detected, using default frame size ({})",
-                Self::DEFAULT_FRAME_SIZE
-            );
-            Self::DEFAULT_FRAME_SIZE
-        } else {
-            encoder.frame_size()
-        } as usize;
-
-        let mut frame =
-            ffmpeg_next::frame::Audio::new(encoder.format(), frame_size, encoder.channel_layout());
-        frame.set_pts(Some(0));
-        frame.set_rate(encoder.rate());
+        let (frame_size, small_last_frame) = Self::frame_size_of(&encoder)?;
 
         let resampler = ffmpeg_next::software::resampler(
             (from_sample_format, from_channel_layout, fmt.sample_rate as u32),
             (encoder.format(), encoder.channel_layout(), encoder.rate()),
         )
         .map_err(|e| AudioDecodeError::ffmpeg("failed to create resampler", Some(e)))?;
+
+        let planes = if encoder.format().is_planar() { encoder.channels() as usize } else { 1 };
 
         Ok(Self {
             vgmstream,
@@ -248,33 +234,61 @@ impl<'a> Encoder<'a> {
             options: output_options.ffmpeg_options.clone(),
             output,
             resampler,
-            frame,
-
+            frame_size,
+            small_last_frame,
             sample_count: 0,
-            next_pts: 0,
-
-            fifo: VecDeque::new(),
+            buffer: vec![VecDeque::new(); planes],
         })
     }
 
-    /// Encodes the next audio frame and writes the encoded packets to the output file.
-    ///
-    /// Returns `false` if there is more audio data to encode.
-    fn write_frame(&mut self, eof: bool) -> Result<bool, ffmpeg_next::Error> {
-        if eof { self.encoder.send_eof() } else { self.encoder.send_frame(&self.frame) }?;
+    /// Gets the number of samples per channel in each frame for `encoder`, and whether the last
+    /// frame can be shorter.
+    fn frame_size_of(
+        encoder: &ffmpeg_next::codec::encoder::audio::Encoder,
+    ) -> Result<(usize, bool)> {
+        let capabilities = encoder
+            .codec()
+            .ok_or_else(|| AudioDecodeError::ffmpeg("encoder does not have a codec", None))?
+            .capabilities();
+
+        let frame_size = if encoder.frame_size() == 0
+            || capabilities.contains(Capabilities::VARIABLE_FRAME_SIZE)
+        {
+            tracing::trace!(
+                "variable frame size detected, using default frame size ({})",
+                Self::DEFAULT_FRAME_SIZE
+            );
+            Self::DEFAULT_FRAME_SIZE
+        } else {
+            encoder.frame_size()
+        } as usize;
+
+        let small_last_frame = capabilities
+            .intersects(Capabilities::SMALL_LAST_FRAME | Capabilities::VARIABLE_FRAME_SIZE);
+
+        Ok((frame_size, small_last_frame))
+    }
+
+    /// Sends a frame to the encoder, or the end of stream if `frame` is `None`, and writes the
+    /// encoded packets to the output file.
+    fn send_frame(
+        &mut self,
+        frame: Option<&ffmpeg_next::frame::Audio>,
+    ) -> Result<(), ffmpeg_next::Error> {
+        match frame {
+            Some(frame) => self.encoder.send_frame(frame),
+            None => self.encoder.send_eof(),
+        }?;
 
         loop {
             let mut packet = ffmpeg_next::Packet::empty();
-            if let Err(e) = self.encoder.receive_packet(&mut packet) {
-                let errno = c_int::from(e);
-                if errno == ffmpeg_next::ffi::AVERROR(ffmpeg_next::ffi::EAGAIN) {
-                    return Ok(true);
-                }
-                if errno == ffmpeg_next::ffi::AVERROR_EOF {
-                    return Ok(false);
-                }
-
-                return Err(e);
+            match self.encoder.receive_packet(&mut packet) {
+                Err(
+                    ffmpeg_next::Error::Eof
+                    | ffmpeg_next::Error::Other { errno: ffmpeg_next::ffi::EAGAIN },
+                ) => return Ok(()),
+                Err(e) => return Err(e),
+                Ok(()) => (),
             }
 
             packet.rescale_ts(
@@ -282,106 +296,155 @@ impl<'a> Encoder<'a> {
                 self.output.stream_mut(0).unwrap().time_base(),
             );
             packet.set_stream(0);
-
-            // XXX: packet.write() and packet.write_interleved() checks that the packet
-            // is not empty, but empty packet with side data is valid.
-            match unsafe {
-                ffmpeg_next::ffi::av_interleaved_write_frame(
-                    self.output.as_mut_ptr(),
-                    packet.as_mut_ptr(),
-                )
-            } {
-                0 => Ok(()),
-                e => Err(ffmpeg_next::Error::from(e)),
-            }?;
+            packet.write_interleaved(&mut self.output)?;
         }
     }
 
-    /// Gets the next audio frame from vgmstream decoder.
+    /// Gets the next chunk of decoded audio from vgmstream, in the original sample format.
     ///
     /// Returns `None` if there is no more audio data.
-    fn get_audio_frame(&mut self) -> Option<ffmpeg_next::frame::Audio> {
-        let needed_len = self.frame.samples()
-            * self.from_channel_layout.channels() as usize
-            * self.from_sample_format.bytes();
+    fn read_input_frame(&mut self) -> Option<ffmpeg_next::frame::Audio> {
+        let sample_bytes =
+            self.from_sample_format.bytes() * self.from_channel_layout.channels() as usize;
 
-        while let Ok(buf) = self.vgmstream.render() {
-            if buf.is_empty() {
-                break;
-            }
-
-            self.fifo.extend(buf);
-            if self.fifo.len() >= needed_len {
-                break;
-            }
-        }
-
-        let samples = match self.fifo.len() {
-            0 => return None,
-            len if len < needed_len => std::mem::take(&mut self.fifo).into(),
-            _ => {
-                let mut rest = self.fifo.split_off(needed_len);
-                std::mem::swap(&mut rest, &mut self.fifo);
-
-                Vec::from(rest)
-            }
-        };
-        let frame_size = samples.len()
-            / (self.from_sample_format.bytes() * self.from_channel_layout.channels() as usize);
+        // vgmstream returns an error after the end of the stream.
+        let buf = self.vgmstream.render().ok().filter(|buf| !buf.is_empty())?;
+        let samples = buf.len() / sample_bytes;
+        let len = samples * sample_bytes;
 
         let mut frame = ffmpeg_next::frame::Audio::new(
             self.from_sample_format,
-            frame_size,
+            samples,
             self.from_channel_layout,
         );
-
-        frame.data_mut(0)[..samples.len()].copy_from_slice(&samples);
-        frame.data_mut(0)[samples.len()..].fill(0);
-
+        frame.data_mut(0)[..len].copy_from_slice(&buf[..len]);
         frame.set_rate(self.from_sample_rate as u32);
-        frame.set_pts(Some(self.next_pts));
-        self.next_pts += frame_size as i64;
 
         Some(frame)
     }
 
-    /// Encodes the next audio frame.
-    ///
-    /// Returns `false` if there is more audio data to encode.
-    fn write_audio_frame(&mut self) -> Result<bool, ffmpeg_next::Error> {
-        if let Some(frame) = self.get_audio_frame() {
-            debug_assert_eq!(self.resampler.delay(), None, "there should be no delay");
-
-            self.resampler.run(&frame, &mut self.frame)?;
-
-            let pts = self.sample_count.rescale(
-                ffmpeg_next::Rational::new(1, self.encoder.rate() as i32),
-                self.encoder.time_base(),
-            );
-            self.frame.set_pts(Some(pts));
-            self.frame.set_samples(frame.samples());
-            self.sample_count += self.frame.samples() as i64;
-
-            return self.write_frame(false);
+    /// Number of bytes for one sample in one plane of the encoder sample format.
+    fn plane_sample_bytes(&self) -> usize {
+        let format = self.encoder.format();
+        if format.is_planar() {
+            format.bytes()
+        } else {
+            format.bytes() * self.encoder.channels() as usize
         }
+    }
+
+    /// Number of samples per channel in the buffer.
+    fn buffered_samples(&self) -> usize {
+        self.buffer[0].len() / self.plane_sample_bytes()
+    }
+
+    /// Resamples `input` to the encoder format and adds the result to the buffer.
+    ///
+    /// If `input` is `None`, the resampler is flushed instead.
+    fn resample(
+        &mut self,
+        input: Option<&ffmpeg_next::frame::Audio>,
+    ) -> Result<(), ffmpeg_next::Error> {
+        let input_samples = input.map_or(0, |f| unsafe { (*f.as_ptr()).nb_samples });
 
         loop {
-            if self.resampler.flush(&mut self.frame) == Ok(None) {
-                break;
+            // The resampler keeps the samples that do not fit into the output frame, so the
+            // output frame must be large enough to hold all of them.
+            let capacity = match unsafe {
+                ffmpeg_next::ffi::swr_get_out_samples(self.resampler.as_mut_ptr(), input_samples)
+            } {
+                e if e < 0 => return Err(ffmpeg_next::Error::from(e)),
+                capacity => (capacity as usize).max(1),
+            };
+
+            let mut output = ffmpeg_next::frame::Audio::new(
+                self.encoder.format(),
+                capacity,
+                self.encoder.channel_layout(),
+            );
+            match input {
+                Some(input) => self.resampler.run(input, &mut output)?,
+                None => self.resampler.flush(&mut output)?,
+            };
+
+            let len = output.samples() * self.plane_sample_bytes();
+            for (plane, buffer) in self.buffer.iter_mut().enumerate() {
+                buffer.extend(&output.data(plane)[..len]);
             }
 
-            let pts = self.frame.pts().unwrap().rescale(
-                ffmpeg_next::Rational::new(1, self.encoder.rate() as i32),
-                self.encoder.time_base(),
-            );
-            self.frame.set_pts(Some(pts));
-            self.sample_count += self.frame.samples() as i64;
+            // When flushing, continue until the resampler is empty.
+            if input.is_some() || output.samples() == 0 {
+                return Ok(());
+            }
+        }
+    }
 
-            tracing::trace!(samples = self.frame.samples(), "flushed samples");
-            self.write_frame(false)?;
+    /// Takes at most [`Self::frame_size`] samples from the buffer and puts them into a frame.
+    ///
+    /// Returns `None` if the buffer is empty.
+    fn take_frame(&mut self) -> Option<ffmpeg_next::frame::Audio> {
+        let samples = self.buffered_samples().min(self.frame_size);
+        if samples == 0 {
+            return None;
         }
 
-        self.write_frame(true)
+        let frame_samples = if self.small_last_frame { samples } else { self.frame_size };
+        let mut frame = ffmpeg_next::frame::Audio::new(
+            self.encoder.format(),
+            frame_samples,
+            self.encoder.channel_layout(),
+        );
+
+        let len = samples * self.plane_sample_bytes();
+        let padded_len = frame_samples * self.plane_sample_bytes();
+
+        let silence = if self.encoder.format().packed()
+            == Sample::U8(ffmpeg_next::format::sample::Type::Packed)
+        {
+            0x80
+        } else {
+            0
+        };
+        for (plane, buffer) in self.buffer.iter_mut().enumerate() {
+            let data = &mut frame.data_mut(plane)[..padded_len];
+            let (head, tail) = buffer.as_slices();
+            let head_len = head.len().min(len);
+            data[..head_len].copy_from_slice(&head[..head_len]);
+            data[head_len..len].copy_from_slice(&tail[..len - head_len]);
+            data[len..].fill(silence);
+            buffer.drain(..len);
+        }
+
+        frame.set_rate(self.encoder.rate());
+        frame.set_pts(Some(self.sample_count.rescale(
+            ffmpeg_next::Rational::new(1, self.encoder.rate() as i32),
+            self.encoder.time_base(),
+        )));
+        self.sample_count += samples as i64;
+
+        Some(frame)
+    }
+
+    /// Decodes, resamples and encodes all the audio data.
+    fn encode_frames(&mut self) -> Result<(), AudioDecodeError> {
+        let ffmpeg_error = |e| AudioDecodeError::ffmpeg("failed to write audio frame", Some(e));
+        let mut input_done = false;
+
+        loop {
+            while !input_done && self.buffered_samples() < self.frame_size {
+                if let Some(input) = self.read_input_frame() {
+                    self.resample(Some(&input)).map_err(ffmpeg_error)?;
+                } else {
+                    self.resample(None).map_err(ffmpeg_error)?;
+                    input_done = true;
+                }
+            }
+
+            let Some(frame) = self.take_frame() else { break };
+            self.send_frame(Some(&frame)).map_err(ffmpeg_error)?;
+        }
+
+        self.send_frame(None).map_err(ffmpeg_error)
     }
 
     /// Encodes the audio streams.
@@ -410,23 +473,12 @@ impl<'a> Encoder<'a> {
     /// ```
     pub fn encode(&mut self) -> Result<()> {
         match self.options {
-            Some(ref o) => {
-                self.output.write_header_with(o.clone()).map_err(|e| {
-                    AudioDecodeError::ffmpeg("failed to write audio header", Some(e))
-                })?;
-            }
-            None => {
-                self.output.write_header().map_err(|e| {
-                    AudioDecodeError::ffmpeg("failed to write audio header", Some(e))
-                })?;
-            }
+            Some(ref o) => self.output.write_header_with(o.clone()).map(|_| ()),
+            None => self.output.write_header().map(|_| ()),
         }
+        .map_err(|e| AudioDecodeError::ffmpeg("failed to write audio header", Some(e)))?;
 
-        while self
-            .write_audio_frame()
-            .map_err(|e| AudioDecodeError::ffmpeg("failed to write audio frame", Some(e)))?
-        {
-        }
+        self.encode_frames()?;
 
         self.output
             .write_trailer()
@@ -486,6 +538,33 @@ fn choose_sample_fmt(supported: &[Sample], wanted: Sample) -> Sample {
     *closest.1
 }
 
+/// Chooses the supported sample rate that is closest to `wanted`.
+///
+/// The lowest rate that is not lower than `wanted` is preferred, so that no frequencies are
+/// lost. An empty `supported` list means that the encoder accepts all sample rates.
+fn choose_sample_rate(supported: &[i32], wanted: i32) -> i32 {
+    if supported.is_empty() || supported.contains(&wanted) {
+        return wanted;
+    }
+
+    let closest = supported
+        .iter()
+        .copied()
+        .filter(|&rate| rate > wanted)
+        .min()
+        .or_else(|| supported.iter().copied().max())
+        .expect("supported is not empty");
+
+    tracing::warn!(
+        original = wanted,
+        ?supported,
+        closest,
+        "original sample rate not supported, resampling"
+    );
+
+    closest
+}
+
 #[cfg(test)]
 mod tests {
     use assert_fs::TempDir;
@@ -516,5 +595,60 @@ mod tests {
         encoder.encode().unwrap();
 
         assert!(dir.child("song3_00test_bgm.wav").exists());
+    }
+
+    fn open_test_encoder(
+        dir: &Path,
+        codec: &'static str,
+        format: &'static str,
+        options: Option<ffmpeg_next::Dictionary<'static>>,
+    ) -> Result<Encoder<'static>> {
+        Encoder::open(
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")),
+            0,
+            dir,
+            &EncoderOutputOptions {
+                prefix: "song3_00test",
+                codec,
+                format,
+                ffmpeg_options: options,
+            },
+        )
+    }
+
+    #[test]
+    fn test_encoder_encode_flac() {
+        init_test_logger();
+
+        let dir = TempDir::new().unwrap();
+        open_test_encoder(dir.path(), "flac", "flac", None).unwrap().encode().unwrap();
+
+        assert!(dir.child("song3_00test_bgm.flac").exists());
+    }
+
+    #[test]
+    fn test_encoder_encode_resample() {
+        init_test_logger();
+
+        let dir = TempDir::new().unwrap();
+        let mut options = ffmpeg_next::Dictionary::new();
+        options.set("ar", "48000");
+
+        let mut encoder = open_test_encoder(dir.path(), "pcm_s16le", "wav", Some(options)).unwrap();
+        assert_eq!(encoder.encoder.rate(), 48000);
+        encoder.encode().unwrap();
+
+        // 20 seconds of 16-bit stereo audio at 48 kHz, after the 78-byte header
+        let len = std::fs::metadata(dir.child("song3_00test_bgm.wav").path()).unwrap().len();
+        assert!((len - 78).abs_diff(20 * 48000 * 4) < 4 * 64, "unexpected output size {len}");
+    }
+
+    #[test]
+    fn test_choose_sample_rate() {
+        let opus = [48000, 24000, 16000, 12000, 8000];
+        assert_eq!(choose_sample_rate(&opus, 44100), 48000);
+        assert_eq!(choose_sample_rate(&opus, 96000), 48000);
+        assert_eq!(choose_sample_rate(&opus, 16000), 16000);
+        assert_eq!(choose_sample_rate(&[], 44100), 44100);
     }
 }
