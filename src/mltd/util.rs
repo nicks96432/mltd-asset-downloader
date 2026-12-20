@@ -1,15 +1,18 @@
 //! Utilities used in this crate.
 
-use std::io::Result;
 use std::path::{Component, Path, PathBuf};
-use std::pin::Pin;
-use std::task::{Context, Poll};
-
-use ahash::RandomState;
-use pin_project_lite::pin_project;
-use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::error::Repr;
+use ahash::RandomState;
+
+#[cfg(feature = "download")]
+use {
+    pin_project_lite::pin_project,
+    std::io::Result,
+    std::pin::Pin,
+    std::task::{Context, Poll},
+    tokio::io::{AsyncRead, ReadBuf},
+};
 
 pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, RandomState>;
 
@@ -22,6 +25,7 @@ pub trait Progress: Send {
     fn advance(&mut self, delta: u64);
 }
 
+#[cfg(feature = "download")]
 pin_project! {
     /// Adapter for [`tokio::io::AsyncRead`] to report progress.
     ///
@@ -35,6 +39,7 @@ pin_project! {
     }
 }
 
+#[cfg(feature = "download")]
 impl<'p, R: AsyncRead> ProgressReadAdapter<'p, R> {
     /// Create a new [`ProgressReadAdapter`] from a [`tokio::io::AsyncRead`]
     /// reader and an optional [`Progress`] receiver.
@@ -72,6 +77,7 @@ impl<'p, R: AsyncRead> ProgressReadAdapter<'p, R> {
     }
 }
 
+#[cfg(feature = "download")]
 impl<R: AsyncRead> AsyncRead for ProgressReadAdapter<'_, R> {
     fn poll_read(
         self: Pin<&mut Self>,

@@ -1,11 +1,14 @@
 //! Functions to fetch manifest version from `api.matsurihi.me`.
 
-use reqwest::{Client, ClientBuilder, Url};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 
-use crate::error::Result;
-use crate::net::Error;
+#[cfg(feature = "download")]
+use {
+    crate::error::Result,
+    crate::net::Error,
+    reqwest::{Client, ClientBuilder, Url},
+    serde::de::DeserializeOwned,
+};
 
 /// matshrihi.me MLTD v2 API `/version/assets/:app` response body structure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -50,17 +53,21 @@ pub struct VersionInfo {
     pub asset_version: AssetVersion,
 }
 
-macro_rules! matsuri_api_endpoint {
+#[cfg(feature = "download")]
+macro_rules! endpoint {
     () => {
         "https://api.matsurihi.me/api/mltd/v2"
     };
 }
 
+/// Client of the matsurihi.me MLTD v2 API.
+#[cfg(feature = "download")]
 #[derive(Debug, Clone)]
 pub struct MatsuriApiClient {
     client: Client,
 }
 
+#[cfg(feature = "download")]
 impl MatsuriApiClient {
     /// Creates a new [`MatsuriApiClient`].
     ///
@@ -121,7 +128,7 @@ impl MatsuriApiClient {
     /// });
     /// ```
     pub async fn get_all_asset_versions(&self) -> Result<Vec<AssetVersion>> {
-        let url = concat!(matsuri_api_endpoint!(), "/version/assets");
+        let url = concat!(endpoint!(), "/version/assets");
         let versions: Vec<AssetVersion> = self.send_request(url).await?;
 
         Ok(versions)
@@ -145,8 +152,7 @@ impl MatsuriApiClient {
     /// ```
     #[inline]
     pub async fn get_asset_version(&self, version: u64) -> Result<AssetVersion> {
-        self.send_request(&format!(concat!(matsuri_api_endpoint!(), "/version/assets/{}"), version))
-            .await
+        self.send_request(&format!(concat!(endpoint!(), "/version/assets/{}"), version)).await
     }
 
     /// Gets the latest manifest filename and version from matsurihi.me.
@@ -166,19 +172,20 @@ impl MatsuriApiClient {
     /// ```
     pub async fn latest_asset_version(&self) -> Result<AssetVersion> {
         let version_info: VersionInfo =
-            self.send_request(concat!(matsuri_api_endpoint!(), "/version/latest")).await?;
+            self.send_request(concat!(endpoint!(), "/version/latest")).await?;
 
         Ok(version_info.asset_version)
     }
 }
 
+#[cfg(feature = "download")]
 impl Default for MatsuriApiClient {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "download"))]
 mod tests {
     use predicates::prelude::*;
 
