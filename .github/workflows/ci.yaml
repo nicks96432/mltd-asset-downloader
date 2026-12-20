@@ -92,6 +92,11 @@ jobs:
     name: Wasm
     runs-on: ubuntu-latest
 
+    env:
+      WASI_SDK_VERSION: "34"
+      JCO_VERSION: "1.43.0"
+      PREVIEW2_SHIM_VERSION: "0.32.0"
+
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -104,24 +109,42 @@ jobs:
           ffmpeg: "false"
 
       - name: Install wasm target
-        run: rustup target add wasm32-unknown-unknown
+        run: rustup target add wasm32-wasip2
+
+      # clang, llvm-ar and the WASI sysroot, for the C code of vgmstream
+      - name: Cache wasi-sdk
+        id: wasi-sdk-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: wasi-sdk
+          key: wasi-sdk-${{ env.WASI_SDK_VERSION }}-x86_64-linux
+
+      - name: Install wasi-sdk
+        run: |
+          if [ "${{ steps.wasi-sdk-cache.outputs.cache-hit }}" != "true" ]; then
+            name=wasi-sdk-$WASI_SDK_VERSION.0-x86_64-linux
+            curl --fail --location --retry 5 --retry-all-errors --retry-delay 10 \
+              --connect-timeout 30 --output wasi-sdk.tar.gz \
+              "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$WASI_SDK_VERSION/$name.tar.gz"
+            tar xzf wasi-sdk.tar.gz
+            rm wasi-sdk.tar.gz
+            mv "$name" wasi-sdk
+          fi
+
+          echo "WASI_SDK_PATH=$PWD/wasi-sdk" >> "$GITHUB_ENV"
+          echo "$PWD/wasi-sdk/bin" >> "$GITHUB_PATH"
+        shell: bash
 
       - name: Build
         env:
           RUSTFLAGS: -D warnings
-        run: cargo build -p mltd-wasm --release --target wasm32-unknown-unknown
+        run: cargo build -p mltd-wasm --release --target wasm32-wasip2
 
-      - name: Install cargo-binstall
-        uses: cargo-bins/cargo-binstall@main
-
-      # the CLI version must match the wasm-bindgen crate in Cargo.lock
-      - name: Install wasm-bindgen
+      - name: Transpile with jco
         run: |
-          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
-          cargo binstall --no-confirm "wasm-bindgen-cli@$version"
+          npx --yes "@bytecodealliance/jco@$JCO_VERSION" transpile \
+            target/wasm32-wasip2/release/mltd_wasm.wasm -o pkg
+          npm install --prefix pkg --no-save "@bytecodealliance/preview2-shim@$PREVIEW2_SHIM_VERSION"
 
-      - name: Generate bindings
-        run: wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/mltd_wasm.wasm
-
-      - name: Smoke test
-        run: node crates/mltd-wasm/tests/test.cjs pkg tests
+      - name: Test
+        run: node crates/mltd-wasm/tests/test.mjs pkg tests

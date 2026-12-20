@@ -1,232 +1,210 @@
-//! WebAssembly bindings of the [`mltd`] library, made with [`wasm_bindgen`].
-//!
-//! Build it for `wasm32-unknown-unknown`, then run `wasm-bindgen` on the output:
-//!
-//! ```sh
-//! cargo build -p mltd-wasm --release --target wasm32-unknown-unknown
-//! wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/mltd_wasm.wasm
-//! ```
+//! WebAssembly component of the [`mltd`] library, made with [`wit_bindgen`].
 
-#![warn(unsafe_code, clippy::all, clippy::pedantic)]
+#![warn(clippy::all, clippy::pedantic)]
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::LazyLock;
 
-use js_sys::{Array, BigInt, Object as JsObject, Reflect};
-use mltd::asset::{Asset, AssetInfo, Platform};
-use mltd::net::{AssetVersion, MatsuriApiClient};
 use mltd::unity::rabex::RabexBundle;
 use mltd::unity::{Bundle as _, Object, RabexExtractor};
-use wasm_bindgen::prelude::*;
+use vgmstream::{SampleFormat, StreamFile, VgmStream};
+
+use crate::bindings::exports::mltd::mltd::{audio, manifest, text, unity};
+
+/// Code made by [`wit_bindgen`] from `wit/mltd.wit`.
+#[allow(clippy::all, clippy::pedantic)]
+mod bindings {
+    wit_bindgen::generate!({ world: "mltd", path: "wit", pub_export_macro: true });
+}
+
+#[allow(clippy::needless_pass_by_value)] // used as `map_err(to_string)`
+fn to_string(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+struct Component;
+
+bindings::export!(Component with_types_in bindings);
+
+impl text::Guest for Component {
+    fn decrypt(cipher: Vec<u8>) -> Result<Vec<u8>, String> {
+        mltd::decode::text::decrypt_text(&cipher).map_err(to_string)
+    }
+
+    fn encrypt(plaintext: Vec<u8>) -> Vec<u8> {
+        mltd::decode::text::encrypt_text(&plaintext)
+    }
+}
+
+/// A parsed manifest, the `manifest` resource.
+pub struct Manifest(mltd::manifest::Manifest);
+
+fn entry(name: &str, entry: &mltd::manifest::ManifestEntry) -> manifest::Entry {
+    manifest::Entry {
+        name: name.to_owned(),
+        sha1: entry.0.clone(),
+        filename: entry.1.clone(),
+        size: entry.2 as u64,
+    }
+}
+
+impl manifest::Guest for Component {
+    type Manifest = Manifest;
+}
+
+impl manifest::GuestManifest for Manifest {
+    fn parse(data: Vec<u8>) -> Result<manifest::Manifest, String> {
+        let inner = mltd::manifest::Manifest::from_slice(&data).map_err(to_string)?;
+        Ok(manifest::Manifest::new(Self(inner)))
+    }
+
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn asset_size(&self) -> u64 {
+        self.0.asset_size()
+    }
+
+    fn entries(&self) -> Vec<manifest::Entry> {
+        self.0.iter().map(|(name, e)| entry(name, e)).collect()
+    }
+
+    fn diff(&self, other: manifest::ManifestBorrow<'_>) -> manifest::Diff {
+        let other = &other.get::<Self>().0;
+        let diff = other.diff(&self.0);
+        let list = |map: &HashMap<&String, &mltd::manifest::ManifestEntry, _>| {
+            let mut list: Vec<_> = map.iter().map(|(name, e)| entry(name, e)).collect();
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+            list
+        };
+
+        manifest::Diff {
+            added: list(&diff.added),
+            updated: list(&diff.updated),
+            removed: list(&diff.removed),
+        }
+    }
+}
 
 /// Shared extractor, so that a [`Bundle`] can borrow it for `'static`.
 static EXTRACTOR: LazyLock<RabexExtractor> = LazyLock::new(RabexExtractor::new);
 
-#[allow(clippy::needless_pass_by_value)] // used as `map_err(to_js)`
-fn to_js(e: impl std::fmt::Display) -> JsError {
-    JsError::new(&e.to_string())
-}
-
-fn set(object: &JsObject, key: &str, value: impl Into<JsValue>) {
-    Reflect::set(object, &key.into(), &value.into()).expect("object should be extensible");
-}
-
-/// Decrypts an encrypted MLTD text asset.
-///
-/// # Errors
-///
-/// Throws if the data is not a valid cipher text.
-#[wasm_bindgen(js_name = decryptText)]
-pub fn decrypt_text(cipher: &[u8]) -> Result<Vec<u8>, JsError> {
-    mltd::decode::text::decrypt_text(cipher).map_err(to_js)
-}
-
-/// Encrypts a text in the same way as MLTD text assets.
-#[wasm_bindgen(js_name = encryptText)]
-#[must_use]
-pub fn encrypt_text(plaintext: &[u8]) -> Vec<u8> {
-    mltd::decode::text::encrypt_text(plaintext)
-}
-
-/// Asset version information from the matsurihi.me API.
-#[wasm_bindgen]
-pub struct AssetVersionInfo(AssetVersion);
-
-#[wasm_bindgen]
-impl AssetVersionInfo {
-    /// Asset version.
-    #[wasm_bindgen(getter)]
-    #[must_use]
-    pub fn version(&self) -> u64 {
-        self.0.version
-    }
-
-    /// Manifest filename on the MLTD asset server.
-    #[wasm_bindgen(getter, js_name = manifestFilename)]
-    #[must_use]
-    pub fn manifest_filename(&self) -> String {
-        self.0.manifest_filename.clone()
-    }
-
-    /// Delivery date and time.
-    #[wasm_bindgen(getter, js_name = updatedAt)]
-    #[must_use]
-    pub fn updated_at(&self) -> String {
-        self.0.updated_at.clone()
-    }
-}
-
-/// Gets the latest asset version.
-///
-/// # Errors
-///
-/// Throws if the request to the matsurihi.me API fails.
-#[wasm_bindgen(js_name = latestAssetVersion)]
-pub async fn latest_asset_version() -> Result<AssetVersionInfo, JsError> {
-    MatsuriApiClient::new().latest_asset_version().await.map(AssetVersionInfo).map_err(to_js)
-}
-
-/// Gets the information of the specified asset version.
-///
-/// # Errors
-///
-/// Throws if the request to the matsurihi.me API fails.
-#[wasm_bindgen(js_name = getAssetVersion)]
-pub async fn get_asset_version(version: u64) -> Result<AssetVersionInfo, JsError> {
-    MatsuriApiClient::new().get_asset_version(version).await.map(AssetVersionInfo).map_err(to_js)
-}
-
-/// Downloads an asset from the MLTD asset server.
-///
-/// `platform` is `"android"` or `"ios"`.
-///
-/// # Errors
-///
-/// Throws if the platform is unknown or the download fails.
-#[wasm_bindgen(js_name = downloadAsset)]
-pub async fn download_asset(
-    filename: String,
-    platform: String,
-    version: &AssetVersionInfo,
-) -> Result<Vec<u8>, JsError> {
-    let platform: Platform = platform.parse().map_err(to_js)?;
-    let info = AssetInfo { filename, platform, version: version.0.clone() };
-    let asset = Asset::download(info, None).await.map_err(to_js)?;
-    Ok(asset.data.into_owned())
-}
-
-/// An MLTD asset manifest.
-#[wasm_bindgen]
-pub struct Manifest(mltd::manifest::Manifest);
-
-#[wasm_bindgen]
-impl Manifest {
-    /// Parses a manifest from its `MessagePack` data.
-    ///
-    /// # Errors
-    ///
-    /// Throws if the data is not a valid manifest.
-    #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> Result<Manifest, JsError> {
-        mltd::manifest::Manifest::from_slice(data).map(Self).map_err(to_js)
-    }
-
-    /// Number of entries.
-    #[wasm_bindgen(getter)]
-    #[must_use]
-    pub fn length(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Total size of all assets in bytes.
-    #[wasm_bindgen(getter, js_name = assetSize)]
-    #[must_use]
-    pub fn asset_size(&self) -> usize {
-        self.0.asset_size()
-    }
-
-    /// Gets all entries as a `Map` from the asset name to `[sha1, filename, size]`.
-    ///
-    /// # Errors
-    ///
-    /// Throws if the conversion to a JavaScript value fails.
-    pub fn entries(&self) -> Result<JsValue, JsError> {
-        serde_wasm_bindgen::to_value(&*self.0).map_err(to_js)
-    }
-
-    /// Computes the difference from `other`, as `{ added, updated, removed }` of `Map`s.
-    ///
-    /// # Errors
-    ///
-    /// Throws if the conversion to a JavaScript value fails.
-    pub fn diff(&self, other: &Manifest) -> Result<JsValue, JsError> {
-        serde_wasm_bindgen::to_value(&self.0.diff(&other.0)).map_err(to_js)
-    }
-}
-
-/// A Unity asset bundle loaded in memory.
-#[wasm_bindgen]
+/// A Unity asset bundle loaded in memory, the `bundle` resource.
 pub struct Bundle(RabexBundle<'static>);
 
-#[wasm_bindgen]
 impl Bundle {
-    /// Loads an Unity asset bundle from its data.
-    ///
-    /// # Errors
-    ///
-    /// Throws if the data is not a valid Unity asset bundle.
-    #[wasm_bindgen(constructor)]
-    pub fn new(data: Vec<u8>) -> Result<Bundle, JsError> {
-        EXTRACTOR.load_bytes(data).map(Self).map_err(to_js)
+    fn object(&self, index: u32) -> Result<&Object, String> {
+        let objects = self.0.objects();
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| objects.get(i))
+            .ok_or_else(|| format!("object index {index} out of range"))
+    }
+}
+
+impl unity::Guest for Component {
+    type Bundle = Bundle;
+}
+
+impl unity::GuestBundle for Bundle {
+    fn load(data: Vec<u8>) -> Result<unity::Bundle, String> {
+        let inner = EXTRACTOR.load_bytes(data).map_err(to_string)?;
+        Ok(unity::Bundle::new(Self(inner)))
     }
 
-    /// Lists the objects as `{ index, pathId, class, name, origPath }`.
-    ///
-    /// Pass `index` to the other methods to read the object.
-    #[must_use]
-    pub fn objects(&self) -> Array {
+    fn objects(&self) -> Vec<unity::Object> {
         self.0
             .objects()
             .iter()
             .enumerate()
-            .map(|(index, object)| {
-                let o = JsObject::new();
-                set(&o, "index", index);
-                set(&o, "pathId", BigInt::from(object.path_id));
-                set(&o, "class", object.class.name());
-                set(&o, "name", object.name.as_str());
-                set(&o, "origPath", object.orig_path.clone());
-                o
+            .map(|(index, object)| unity::Object {
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+                path_id: object.path_id,
+                class: object.class.name().to_owned(),
+                name: object.name.clone(),
+                orig_path: object.orig_path.clone(),
             })
             .collect()
     }
 
-    fn object(&self, index: usize) -> Result<&Object, JsError> {
-        self.0
-            .objects()
-            .get(index)
-            .ok_or_else(|| JsError::new(&format!("object index {index} out of range")))
+    fn text(&self, index: u32) -> Result<Vec<u8>, String> {
+        self.0.text(self.object(index)?).map_err(to_string)
     }
 
-    /// Reads the content of a `TextAsset`.
-    ///
-    /// # Errors
-    ///
-    /// Throws if the object is not a `TextAsset` or cannot be read.
-    pub fn text(&self, index: usize) -> Result<Vec<u8>, JsError> {
-        self.0.text(self.object(index)?).map_err(to_js)
-    }
-
-    /// Reads a `Texture2D` and encodes it as PNG.
-    ///
-    /// # Errors
-    ///
-    /// Throws if the object is not a `Texture2D`, or cannot be read or encoded.
-    #[wasm_bindgen(js_name = texturePng)]
-    pub fn texture_png(&self, index: usize) -> Result<Vec<u8>, JsError> {
-        let image = self.0.texture(self.object(index)?).map_err(to_js)?;
+    fn texture_png(&self, index: u32) -> Result<Vec<u8>, String> {
+        let image = self.0.texture(self.object(index)?).map_err(to_string)?;
         let mut png = Cursor::new(Vec::new());
-        image.write_to(&mut png, image::ImageFormat::Png).map_err(to_js)?;
+        image.write_to(&mut png, image::ImageFormat::Png).map_err(to_string)?;
         Ok(png.into_inner())
+    }
+}
+
+/// Opens `subsong` (from 1, or 0 for the first) of an audio file in memory.
+fn open_audio(sf: &mut StreamFile, subsong: u32) -> Result<VgmStream, String> {
+    let mut vgmstream = VgmStream::new().map_err(to_string)?;
+    vgmstream.open(sf, subsong as usize).map_err(to_string)?;
+    Ok(vgmstream)
+}
+
+impl audio::Guest for Component {
+    fn streams(name: String, data: Vec<u8>) -> Result<Vec<audio::StreamInfo>, String> {
+        let mut sf = StreamFile::from_bytes(&name, data).map_err(to_string)?;
+        let count = open_audio(&mut sf, 0)?.format().map_err(to_string)?.subsong_count;
+
+        // formats without subsongs report 0, and have one stream
+        (1..=u32::try_from(count).unwrap_or(0).max(1))
+            .map(|subsong| {
+                let format = open_audio(&mut sf, subsong)?.format().map_err(to_string)?;
+                Ok(audio::StreamInfo {
+                    subsong,
+                    name: format.stream_name,
+                    channels: u32::try_from(format.channels).map_err(to_string)?,
+                    sample_rate: u32::try_from(format.sample_rate).map_err(to_string)?,
+                    samples: u64::try_from(format.stream_samples).map_err(to_string)?,
+                })
+            })
+            .collect()
+    }
+
+    fn decode(name: String, data: Vec<u8>, subsong: u32) -> Result<audio::Pcm, String> {
+        let mut sf = StreamFile::from_bytes(&name, data).map_err(to_string)?;
+        let mut vgmstream = VgmStream::new().map_err(to_string)?;
+        // same as no config, except the sample format
+        vgmstream.setup(Some(&vgmstream::Config {
+            disable_config_override: false,
+            allow_play_forever: false,
+            play_forever: false,
+            ignore_loop: false,
+            force_loop: false,
+            really_force_loop: false,
+            ignore_fade: false,
+            loop_count: 0.0,
+            fade_time: 0.0,
+            fade_delay: 0.0,
+            stereo_track: 0,
+            auto_downmix_channels: 0,
+            force_sfmt: SampleFormat::Float,
+        }));
+        vgmstream.open(&mut sf, subsong as usize).map_err(to_string)?;
+
+        let format = vgmstream.format().map_err(to_string)?;
+        if format.sample_format != SampleFormat::Float {
+            return Err(format!("unexpected sample format {:?}", format.sample_format));
+        }
+
+        let mut samples = Vec::new();
+        while !vgmstream.done() {
+            let bytes = vgmstream.render().map_err(to_string)?;
+            let (chunks, _) = bytes.as_chunks::<4>();
+            samples.extend(chunks.iter().map(|b| f32::from_ne_bytes(*b)));
+        }
+
+        Ok(audio::Pcm {
+            channels: u32::try_from(format.channels).map_err(to_string)?,
+            sample_rate: u32::try_from(format.sample_rate).map_err(to_string)?,
+            samples,
+        })
     }
 }
