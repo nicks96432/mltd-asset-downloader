@@ -59,7 +59,7 @@ pub async fn fetch_manifest(
 }
 
 #[inline]
-pub fn format_size(bytes: usize) -> String {
+pub fn format_size(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     human_bytes(bytes as f64)
 }

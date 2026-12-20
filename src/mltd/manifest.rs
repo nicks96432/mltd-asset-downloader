@@ -161,8 +161,8 @@ impl Manifest {
     /// ```
     #[inline]
     #[must_use]
-    pub fn asset_size(&self) -> usize {
-        self.data[0].values().fold(0, |acc, v| acc + v.2)
+    pub fn asset_size(&self) -> u64 {
+        self.data[0].values().fold(0, |acc, v| acc + v.2 as u64)
     }
 
     /// Deserializes the raw manifest.
