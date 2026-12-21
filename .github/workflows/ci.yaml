@@ -94,6 +94,7 @@ jobs:
 
     env:
       WASI_SDK_VERSION: "34"
+      FFMPEG_VERSION: "9.1"
       JCO_VERSION: "1.43.0"
       PREVIEW2_SHIM_VERSION: "0.32.0"
 
@@ -111,7 +112,6 @@ jobs:
       - name: Install wasm target
         run: rustup target add wasm32-wasip2
 
-      # clang, llvm-ar and the WASI sysroot, for the C code of vgmstream
       - name: Cache wasi-sdk
         id: wasi-sdk-cache
         uses: actions/cache@v6.1.0
@@ -123,7 +123,7 @@ jobs:
         run: |
           if [ "${{ steps.wasi-sdk-cache.outputs.cache-hit }}" != "true" ]; then
             name=wasi-sdk-$WASI_SDK_VERSION.0-x86_64-linux
-            curl --fail --location --retry 5 --retry-all-errors --retry-delay 10 \
+            curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
               --connect-timeout 30 --output wasi-sdk.tar.gz \
               "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$WASI_SDK_VERSION/$name.tar.gz"
             tar xzf wasi-sdk.tar.gz
@@ -135,10 +135,25 @@ jobs:
           echo "$PWD/wasi-sdk/bin" >> "$GITHUB_PATH"
         shell: bash
 
+      - name: Cache FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ffmpeg-wasi
+          key: ffmpeg-wasi-${{ env.FFMPEG_VERSION }}-wasi-sdk-${{ env.WASI_SDK_VERSION }}-${{ hashFiles('scripts/build-ffmpeg-wasi.sh') }}
+
+      - name: Build FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: sh scripts/build-ffmpeg-wasi.sh "$PWD/ffmpeg-wasi"
+
       - name: Build
         env:
           RUSTFLAGS: -D warnings
-        run: cargo build -p mltd-wasm --release --target wasm32-wasip2
+        run: |
+          export FFMPEG_DIR="$PWD/ffmpeg-wasi"
+          # bindgen of ffmpeg-sys-next needs the WASI headers, and it skips hidden functions
+          export BINDGEN_EXTRA_CLANG_ARGS_wasm32_wasip2="--sysroot=$WASI_SDK_PATH/share/wasi-sysroot -fvisibility=default"
+          cargo build -p mltd-wasm --release --target wasm32-wasip2
 
       - name: Transpile with jco
         run: |

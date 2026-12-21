@@ -109,6 +109,19 @@ interface audio {
 
     /// Decodes a stream. `subsong` is from 1, as in `stream-info`.
     decode: func(name: string, data: list<u8>, subsong: u32) -> result<pcm, string>;
+
+    /// Options of the encoded output.
+    record encode-options {
+        /// FFmpeg encoder name: `pcm_s16le`, `flac` or `aac`.
+        codec: string,
+        /// Output format, as a file extension: `wav`, `flac`, `aac` (ADTS), `m4a` or `mp4`.
+        format: string,
+        /// Bit rate in bits per second, or none for the default of the encoder.
+        bit-rate: option<u64>,
+    }
+
+    /// Decodes a stream and encodes it with FFmpeg. Returns the output file data.
+    encode: func(name: string, data: list<u8>, subsong: u32, options: encode-options) -> result<list<u8>, string>;
 }
 
 world mltd {

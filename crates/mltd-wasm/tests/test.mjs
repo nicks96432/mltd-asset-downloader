@@ -94,9 +94,30 @@ const tests = {
 		}
 		assert.ok(maxDiff <= 1, `max difference ${maxDiff}`);
 	},
+	"audio encodes wav like the native build": () => {
+		const wav = Buffer.from(
+			audio.encode("test_acb.acb", read("test_acb.acb"), 1, { codec: "pcm_s16le", format: "wav" }),
+		);
+		const expected = read("test_acb.wav");
+		const data = (b) => b.subarray(b.indexOf("data") + 8);
+		assert.equal(wav.subarray(0, 4).toString(), "RIFF");
+		assert.ok(data(wav).equals(data(expected)), "PCM data is not the same");
+	},
+	"audio encodes flac and m4a": () => {
+		const acb = read("test_acb.acb");
+		const flac = Buffer.from(audio.encode("test_acb.acb", acb, 1, { codec: "flac", format: "flac" }));
+		assert.equal(flac.subarray(0, 4).toString(), "fLaC");
+		const m4a = Buffer.from(
+			audio.encode("test_acb.acb", acb, 1, { codec: "aac", format: "m4a", bitRate: 192000n }),
+		);
+		assert.equal(m4a.subarray(4, 8).toString(), "ftyp");
+	},
 	"audio throws on bad data and bad subsong": () => {
 		throwsPayload(() => audio.streams("bad.acb", new Uint8Array(64)));
 		throwsPayload(() => audio.decode("test_acb.acb", read("test_acb.acb"), 2));
+		const options = { codec: "flac", format: "flac" };
+		throwsPayload(() => audio.encode("test_acb.acb", read("test_acb.acb"), 2, options));
+		throwsPayload(() => audio.encode("test_acb.acb", read("test_acb.acb"), 1, { codec: "mp3", format: "mp3" }));
 	},
 };
 

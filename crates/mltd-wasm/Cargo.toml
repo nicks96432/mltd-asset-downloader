@@ -12,6 +12,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-mltd = { path = "../..", default-features = false, features = ["decrypt-text", "rabex"] }
+mltd = { path = "../..", default-features = false, features = ["decode-audio", "decrypt-text", "rabex"] }
 vgmstream = { path = "../vgmstream" }
 wit-bindgen = "0.64.1"

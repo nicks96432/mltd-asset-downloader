@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::LazyLock;
 
+use mltd::decode::audio::encoder::{Encoder, EncoderOutputOptions};
 use mltd::unity::rabex::RabexBundle;
 use mltd::unity::{Bundle as _, Object, RabexExtractor};
 use vgmstream::{SampleFormat, StreamFile, VgmStream};
@@ -206,5 +207,25 @@ impl audio::Guest for Component {
             sample_rate: u32::try_from(format.sample_rate).map_err(to_string)?,
             samples,
         })
+    }
+
+    fn encode(
+        name: String,
+        data: Vec<u8>,
+        subsong: u32,
+        options: audio::EncodeOptions,
+    ) -> Result<Vec<u8>, String> {
+        let output_options = EncoderOutputOptions {
+            prefix: "output",
+            codec: &options.codec,
+            format: &options.format,
+            append_index: false,
+            bit_rate: options.bit_rate.map(usize::try_from).transpose().map_err(to_string)?,
+            ffmpeg_options: None,
+        };
+
+        Encoder::open_bytes(&name, data, subsong as usize, &output_options)
+            .and_then(Encoder::encode_to_vec)
+            .map_err(to_string)
     }
 }
