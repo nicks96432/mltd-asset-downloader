@@ -3,7 +3,9 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CString, c_uint};
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ffmpeg_next::Rescale;
 use ffmpeg_next::codec::Capabilities;
@@ -74,10 +76,41 @@ pub struct Encoder<'a> {
     pub sample_count: i64,
 
     /// Path of the output file.
+    ///
+    /// For an encoder from [`Encoder::open_bytes`], this is only the output filename.
     pub output_path: PathBuf,
 
     /// Resampled audio data that is not encoded yet, one queue for each plane.
     buffer: Vec<VecDeque<u8>>,
+
+    /// Output data, if the encoder writes to memory instead of a file.
+    memory: Option<MemoryOutput>,
+}
+
+/// Output data in memory, shared between the encoder and the `FFmpeg` output context.
+#[derive(Debug, Clone, Default)]
+struct MemoryOutput(Arc<Mutex<Cursor<Vec<u8>>>>);
+
+impl MemoryOutput {
+    fn lock(&self) -> MutexGuard<'_, Cursor<Vec<u8>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Write for MemoryOutput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.lock().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for MemoryOutput {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.lock().seek(pos)
+    }
 }
 
 /// Audio encoder output options.
@@ -151,9 +184,58 @@ impl<'a> Encoder<'a> {
     where
         P: AsRef<Path>,
     {
-        let mut vgmstream = VgmStream::new().map_err(AudioDecodeError::from)?;
         let mut sf = StreamFile::open(input_file.as_ref()).map_err(AudioDecodeError::from)?;
-        vgmstream.open(&mut sf, subsong_index).map_err(AudioDecodeError::from)?;
+        Self::open_stream(&mut sf, subsong_index, Some(output_dir.as_ref()), output_options)
+    }
+
+    /// Opens the encoder for game audio in memory, and writes the output to memory.
+    ///
+    /// `name` is the filename of the input. vgmstream identifies the format from its
+    /// extension. Use [`Encoder::encode_to_vec`] to get the output data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ErrorKind::AudioDecode`] if vgmstream cannot identify the input
+    /// format, or ffmpeg encoder initialization failed.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use mltd::decode::audio::encoder::{Encoder, EncoderOutputOptions};
+    ///
+    /// let options = EncoderOutputOptions {
+    ///     prefix: "test",
+    ///     codec: "flac",
+    ///     format: "flac",
+    ///     append_index: false,
+    ///     bit_rate: None,
+    ///     ffmpeg_options: None,
+    /// };
+    ///
+    /// let data = std::fs::read("test.acb").unwrap();
+    /// let encoder = Encoder::open_bytes("test.acb", data, 0, &options).unwrap();
+    /// let flac = encoder.encode_to_vec().unwrap();
+    /// ```
+    pub fn open_bytes(
+        name: &str,
+        data: impl Into<Arc<[u8]>>,
+        subsong_index: usize,
+        output_options: &EncoderOutputOptions<'a>,
+    ) -> Result<Self> {
+        let mut sf = StreamFile::from_bytes(name, data).map_err(AudioDecodeError::from)?;
+        Self::open_stream(&mut sf, subsong_index, None, output_options)
+    }
+
+    /// Opens the encoder for `sf`. The output is a file in `output_dir`, or memory if
+    /// `output_dir` is `None`.
+    fn open_stream(
+        sf: &mut StreamFile,
+        subsong_index: usize,
+        output_dir: Option<&Path>,
+        output_options: &EncoderOutputOptions<'a>,
+    ) -> Result<Self> {
+        let mut vgmstream = VgmStream::new().map_err(AudioDecodeError::from)?;
+        vgmstream.open(sf, subsong_index).map_err(AudioDecodeError::from)?;
 
         let fmt = vgmstream.format().map_err(AudioDecodeError::from)?;
 
@@ -197,7 +279,8 @@ impl<'a> Encoder<'a> {
             }
             name => format!("{}.{}", name, output_options.format),
         };
-        let output_path = output_dir.as_ref().join(&output_filename);
+        let output_path = output_dir
+            .map_or_else(|| PathBuf::from(&output_filename), |dir| dir.join(&output_filename));
 
         let output_format_flags = guess_output_format_flags(&output_filename)?;
         if output_format_flags.contains(ffmpeg_next::format::Flags::GLOBAL_HEADER) {
@@ -232,18 +315,20 @@ impl<'a> Encoder<'a> {
             );
         }
 
-        let mut output = output_options
-            .ffmpeg_options
-            .as_ref()
-            .map_or_else(
-                || ffmpeg_next::format::output(&output_path),
-                |o| ffmpeg_next::format::output_with(&output_path, o.clone()),
-            )
-            .map_err(|e| AudioDecodeError::ffmpeg("failed to open output", Some(e)))?;
+        let memory = output_dir.is_none().then(MemoryOutput::default);
+        let mut output = open_output(
+            memory.as_ref(),
+            &output_path,
+            &output_filename,
+            output_options.ffmpeg_options.as_ref(),
+        )
+        .map_err(|e| AudioDecodeError::ffmpeg("failed to open output", Some(e)))?;
 
         if let Err(e) = output.add_stream_with(encoder.as_ref()) {
             drop(output);
-            remove_output_file(&output_path);
+            if memory.is_none() {
+                remove_output_file(&output_path);
+            }
             return Err(AudioDecodeError::ffmpeg("failed to add stream", Some(e)).into());
         }
 
@@ -263,6 +348,7 @@ impl<'a> Encoder<'a> {
             sample_count: 0,
             output_path,
             buffer: vec![VecDeque::new(); planes],
+            memory,
         })
     }
 
@@ -510,13 +596,35 @@ impl<'a> Encoder<'a> {
     pub fn encode(mut self) -> Result<()> {
         if let Err(e) = self.write_all() {
             let output_path = std::mem::take(&mut self.output_path);
+            let is_file = self.memory.is_none();
             // The output file must be closed before it can be removed on windows
             drop(self);
-            remove_output_file(&output_path);
+            if is_file {
+                remove_output_file(&output_path);
+            }
             return Err(e);
         }
 
         Ok(())
+    }
+
+    /// Encodes the audio streams, and returns the output data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ErrorKind::AudioDecode`] if encoding failed, or if the encoder writes
+    /// to a file.
+    pub fn encode_to_vec(mut self) -> Result<Vec<u8>> {
+        let memory = self
+            .memory
+            .clone()
+            .ok_or_else(|| AudioDecodeError::ffmpeg("the encoder writes to a file", None))?;
+
+        self.write_all()?;
+        // close the output context to flush FFmpeg buffer
+        drop(self);
+
+        Ok(std::mem::take(memory.lock().get_mut()))
     }
 
     fn write_all(&mut self) -> Result<()> {
@@ -533,6 +641,24 @@ impl<'a> Encoder<'a> {
             .map_err(|e| AudioDecodeError::ffmpeg("failed to write audio trailer", Some(e)))?;
 
         Ok(())
+    }
+}
+
+/// Opens the `FFmpeg` output context, which writes to `memory` if it is not `None`, or to the
+/// file `output_path`.
+fn open_output(
+    memory: Option<&MemoryOutput>,
+    output_path: &Path,
+    output_filename: &str,
+    options: Option<&ffmpeg_next::Dictionary<'_>>,
+) -> Result<ffmpeg_next::format::context::Output, ffmpeg_next::Error> {
+    match (memory, options) {
+        (Some(memory), _) => {
+            let io = ffmpeg_next::format::context::StreamIo::from_write_seek(memory.clone())?;
+            ffmpeg_next::format::output_to_stream(io, Some(output_filename), None)
+        }
+        (None, Some(options)) => ffmpeg_next::format::output_with(output_path, options.clone()),
+        (None, None) => ffmpeg_next::format::output(output_path),
     }
 }
 
@@ -749,6 +875,53 @@ mod tests {
         assert!(open_test_encoder(dir.path(), "pcm_s16le", "unknown_ext", None).is_err());
 
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    fn open_test_bytes_encoder(
+        subsong_index: usize,
+        codec: &'static str,
+        format: &'static str,
+    ) -> Result<Encoder<'static>> {
+        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb"))
+            .expect("cannot read test_acb.acb");
+        Encoder::open_bytes(
+            "test_acb.acb",
+            data,
+            subsong_index,
+            &EncoderOutputOptions {
+                prefix: "song3_00test",
+                codec,
+                format,
+                append_index: false,
+                bit_rate: None,
+                ffmpeg_options: None,
+            },
+        )
+    }
+
+    #[test]
+    fn test_encoder_encode_to_vec() {
+        init_test_logger();
+
+        let dir = TempDir::new().unwrap();
+        open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap().encode().unwrap();
+        let expected = std::fs::read(dir.child("song3_00test_bgm.wav").path()).unwrap();
+        let wav = open_test_bytes_encoder(1, "pcm_s16le", "wav").unwrap().encode_to_vec().unwrap();
+        assert!(wav == expected, "output in memory is not the same as the output file");
+
+        let mp4 = open_test_bytes_encoder(1, "aac", "m4a").unwrap().encode_to_vec().unwrap();
+        assert_eq!(&mp4[4..8], b"ftyp");
+    }
+
+    #[test]
+    fn test_encoder_encode_to_vec_errors() {
+        init_test_logger();
+
+        assert!(open_test_bytes_encoder(2, "flac", "flac").is_err());
+
+        let dir = TempDir::new().unwrap();
+        let file_encoder = open_test_encoder(dir.path(), "flac", "flac", None).unwrap();
+        assert!(file_encoder.encode_to_vec().is_err());
     }
 
     #[test]
