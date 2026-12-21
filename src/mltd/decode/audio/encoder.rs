@@ -157,8 +157,9 @@ impl<'a> Encoder<'a> {
 
         let fmt = vgmstream.format().map_err(AudioDecodeError::from)?;
 
-        if subsong_index >= fmt.subsong_count as usize {
-            return Err(Repr::OutOfRange(subsong_index, fmt.subsong_count as usize).into());
+        let subsongs = (fmt.subsong_count as usize).max(1);
+        if subsong_index > subsongs {
+            return Err(Repr::OutOfRange(subsong_index, subsongs).into());
         }
 
         tracing::trace!(?fmt);
