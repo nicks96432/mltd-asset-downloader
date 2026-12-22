@@ -134,7 +134,6 @@ impl MemoryFile {
         let count = length.min(src.len());
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, count) };
 
-        // count <= length, which came from a c_int
         c_int::try_from(count).unwrap_or(0)
     }
 
@@ -197,7 +196,6 @@ mod tests {
             assert_eq!(get_size(libsf.user_data), data.len() as i64);
             assert_eq!(CStr::from_ptr(get_name(libsf.user_data)), c"test_acb.acb");
 
-            // a read past the end is cut short, and a read after the end returns 0
             let mut buf = [0u8; 16];
             let tail = data.len() as i64 - 4;
             assert_eq!(read(libsf.user_data, buf.as_mut_ptr(), tail, 16), 4);
@@ -205,7 +203,6 @@ mod tests {
             assert_eq!(read(libsf.user_data, buf.as_mut_ptr(), data.len() as i64, 16), 0);
             assert_eq!(read(libsf.user_data, buf.as_mut_ptr(), -1, 16), 0);
 
-            // only the same name can be reopened
             assert!(open(libsf.user_data, c"other.awb".as_ptr()).is_null());
             let reopened = open(libsf.user_data, c"test_acb.acb".as_ptr());
             assert!(!reopened.is_null());

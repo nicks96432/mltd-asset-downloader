@@ -176,7 +176,6 @@ mod tests {
 
     use super::*;
 
-    /// Makes a WAV file with one channel at 8 kHz.
     fn wav(bits: u16, data: &[u8]) -> Vec<u8> {
         let block = bits / 8;
         let data_len = u32::try_from(data.len()).unwrap();
@@ -194,7 +193,6 @@ mod tests {
         wav
     }
 
-    /// Makes an AWB file that has the HCA stream of the test ACB file in each subsong.
     fn awb(subsongs: u16) -> Vec<u8> {
         const ALIGN: usize = 0x20;
 

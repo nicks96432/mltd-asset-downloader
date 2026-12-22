@@ -279,10 +279,11 @@ impl<'a> Encoder<'a> {
         if let Some(bit_rate) = output_options.bit_rate {
             encoder.set_bit_rate(bit_rate);
         }
-        encoder.set_rate(choose_sample_rate(&supported_rates, fmt.sample_rate));
         encoder.set_channel_layout(from_channel_layout);
 
-        // the stream name comes from the input file, so it can contain a path
+        // prefer the lowest rate that is not lower than wanted to avoid downsampling
+        encoder.set_rate(choose_sample_rate(&supported_rates, fmt.sample_rate));
+
         let output_filename = match sanitize_file_name(&fmt.stream_name).as_str() {
             "" => format!("{}_{}.{}", output_options.prefix, subsong_index, output_options.format),
             name if output_options.append_index => {
@@ -307,6 +308,9 @@ impl<'a> Encoder<'a> {
             None => encoder.open(),
         }
         .map_err(|e| AudioDecodeError::ffmpeg("failed to open encoder", Some(e)))?;
+
+        // FFmpeg's AAC encoder hangs at very low bit rates, so we check
+        // the bit rate before encoding.
         check_bit_rate(&encoder)?;
 
         let (frame_size, small_last_frame) = Self::frame_size_of(&encoder)?;
@@ -483,8 +487,7 @@ impl<'a> Encoder<'a> {
         let input_samples = input.map_or(0, |f| unsafe { (*f.as_ptr()).nb_samples });
 
         loop {
-            // The resampler keeps the samples that do not fit into the output frame, so the
-            // output frame must be large enough to hold all of them.
+            // Allocate enough capacity so no samples remain buffered inside the resampler.
             let capacity = match unsafe {
                 ffmpeg_next::ffi::swr_get_out_samples(self.resampler.as_mut_ptr(), input_samples)
             } {
@@ -507,7 +510,6 @@ impl<'a> Encoder<'a> {
                 buffer.extend(&output.data(plane)[..len]);
             }
 
-            // When flushing, continue until the resampler is empty.
             if input.is_some() || output.samples() == 0 {
                 return Ok(());
             }
@@ -683,9 +685,6 @@ fn check_memory_options(options: Option<&ffmpeg_next::Dictionary<'_>>) -> Result
     Ok(())
 }
 
-/// Checks that the bit rate of `encoder` is not too low.
-///
-/// The AAC encoder of `FFmpeg` almost never finishes if the bit rate is very low.
 fn check_bit_rate(encoder: &ffmpeg_next::codec::encoder::audio::Encoder) -> Result<()> {
     let is_aac = encoder.codec().is_some_and(|codec| codec.name() == "aac");
     // SAFETY: the pointer is valid as long as `encoder`.
@@ -748,7 +747,9 @@ const fn to_ffmpeg_sample(value: vgmstream::SampleFormat) -> Sample {
     }
 }
 
-/// Converts the channel layout of vgmstream, which is empty if the file does not specify it.
+/// Converts the channel layout of vgmstream to a `FFmpeg` one.
+///
+/// If the layout is empty, a default layout is returned based on the number of channels.
 fn to_ffmpeg_channel_layout(
     layout: vgmstream::ChannelMapping,
     channels: i32,
@@ -812,10 +813,6 @@ fn choose_sample_fmt(supported: &[Sample], wanted: Sample) -> Sample {
     closest
 }
 
-/// Chooses the supported sample rate that is closest to `wanted`.
-///
-/// The lowest rate that is not lower than `wanted` is preferred, so that no frequencies are
-/// lost. An empty `supported` list means that the encoder accepts all sample rates.
 fn choose_sample_rate(supported: &[i32], wanted: i32) -> i32 {
     if supported.is_empty() || supported.contains(&wanted) {
         return wanted;

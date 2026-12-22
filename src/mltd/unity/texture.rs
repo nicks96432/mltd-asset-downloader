@@ -85,11 +85,16 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
-/// Block layout of a compressed format: (block width, block height, bytes per block).
-fn block_layout(format: i32) -> Option<(u32, u32, u64)> {
+struct BlockLayout {
+    width: u32,
+    height: u32,
+    bytes: u64,
+}
+
+fn block_layout(format: i32) -> Option<BlockLayout> {
     const ASTC_BLOCKS: [u32; 6] = [4, 5, 6, 8, 10, 12];
 
-    Some(match format {
+    let (width, height, bytes) = match format {
         10 | 34 | 41 | 42 | 45 | 46 => (4, 4, 8),
         12 | 25 | 43 | 47 => (4, 4, 16),
         // ASTC_RGB_{4x4..12x12} and ASTC_RGBA_{4x4..12x12}
@@ -98,19 +103,18 @@ fn block_layout(format: i32) -> Option<(u32, u32, u64)> {
             (block, block, 16)
         }
         _ => return None,
-    })
+    };
+
+    Some(BlockLayout { width, height, bytes })
 }
 
 /// Size of the first mip level in bytes.
-///
-/// The size is a `u64`, because it can be more than `usize::MAX` on 32-bit targets.
 ///
 /// # Errors
 ///
 /// Fails when the format is unsupported or the size does not fit in a `u64`.
 fn mip0_size(format: i32, width: u32, height: u32) -> Result<u64, String> {
-    // (blocks per row, blocks per column, bytes per block)
-    let (cols, rows, bytes) = match format {
+    let (cols, rows, bytes_per_block) = match format {
         1 => (width, height, 1),
         3 => (width, height, 3),
         4 | 5 | 14 => (width, height, 4),
@@ -119,14 +123,14 @@ fn mip0_size(format: i32, width: u32, height: u32) -> Result<u64, String> {
         // PVRTC_RGB4 / PVRTC_RGBA4, 4 bits per pixel
         32 | 33 => (width.max(8).div_ceil(2), height.max(8), 1),
         _ => {
-            let (bw, bh, bytes) = block_layout(format)
+            let layout = block_layout(format)
                 .ok_or_else(|| format!("unsupported texture format {format}"))?;
-            (width.div_ceil(bw), height.div_ceil(bh), bytes)
+            (width.div_ceil(layout.width), height.div_ceil(layout.height), layout.bytes)
         }
     };
 
     (u64::from(cols) * u64::from(rows))
-        .checked_mul(bytes)
+        .checked_mul(bytes_per_block)
         .ok_or_else(|| format!("texture size {width}x{height} is too large"))
 }
 
@@ -155,7 +159,6 @@ pub(super) fn decode_texture(
         14 => data.as_chunks::<4>().0.iter().flat_map(|[b, g, r, a]| [*r, *g, *b, *a]).collect(),
         _ => {
             let (cols, rows) = (width as usize, height as usize);
-            // the output has 4 bytes per pixel
             let pixel_count = cols
                 .checked_mul(rows)
                 .filter(|count| {
@@ -165,7 +168,6 @@ pub(super) fn decode_texture(
             let mut pixels = vec![0_u32; pixel_count];
             decode_compressed(format, data, cols, rows, &mut pixels)?;
 
-            // decoders output packed BGRA
             pixels
                 .iter()
                 .flat_map(|p| {
@@ -204,8 +206,8 @@ fn decode_compressed(
             46 => t2d::decode_etc2_rgba1(data, w, h, out),
             47 => t2d::decode_etc2_rgba8(data, w, h, out),
             48..=59 => {
-                let (bw, bh, _) = block_layout(format).ok_or("unsupported ASTC block size")?;
-                t2d::decode_astc(data, w, h, bw as usize, bh as usize, out)
+                let layout = block_layout(format).ok_or("unsupported ASTC block size")?;
+                t2d::decode_astc(data, w, h, layout.width as usize, layout.height as usize, out)
             }
             _ => return Err(format!("unsupported texture format {format}")),
         };
@@ -225,7 +227,6 @@ mod tests {
         assert_eq!(mip0_size(30, 4, 4), Ok(32));
         assert_eq!(mip0_size(33, 16, 16), Ok(128));
         assert_eq!(mip0_size(47, 5, 4), Ok(32));
-        // more than 32 bits
         assert_eq!(mip0_size(47, 65536, 65536), Ok(1 << 32));
         assert!(mip0_size(4, u32::MAX, u32::MAX).is_err());
         assert!(mip0_size(-1, 4, 4).is_err());

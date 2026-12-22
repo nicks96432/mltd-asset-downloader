@@ -133,7 +133,6 @@ pub fn safe_join(base: &Path, path: &str) -> crate::error::Result<PathBuf> {
     Ok(joined)
 }
 
-/// Replaces the characters of `name` that cannot be in a file name, such as path separators.
 #[cfg(any(feature = "decode-audio", feature = "rabex"))]
 pub(crate) fn sanitize_file_name(name: &str) -> String {
     name.replace(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c), "_")
