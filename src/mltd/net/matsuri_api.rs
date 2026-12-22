@@ -1,7 +1,6 @@
 //! Functions to fetch manifest version from `api.matsurihi.me`.
 
 use serde::Deserialize;
-
 #[cfg(feature = "download")]
 use {
     crate::error::Result,

@@ -237,7 +237,6 @@ impl Repr {
             feature = "decrypt-text",
             feature = "asset-ripper",
             feature = "rabex",
-            feature = "process-image",
         )),
         allow(dead_code)
     )]
