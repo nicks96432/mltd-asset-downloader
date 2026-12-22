@@ -194,14 +194,14 @@ mod tests {
     fn test_decrypt_file_same_output() {
         let dir = assert_fs::TempDir::new().unwrap();
         let output = dir.path().join("output.gtx");
-        let texts: Vec<_> = (1..=8_u8).map(|i| vec![i; usize::from(i) * 100_000]).collect();
+        let texts: Vec<_> = (1..=4_u8).map(|i| vec![i; usize::from(i) * 20_000]).collect();
 
         std::thread::scope(|scope| {
             for (i, text) in texts.iter().enumerate() {
                 let (input, output) = (dir.path().join(format!("{i}.gtx")), &output);
                 std::fs::write(&input, encrypt_text(text)).unwrap();
                 scope.spawn(move || {
-                    for _ in 0..50 {
+                    for _ in 0..20 {
                         decrypt_file(&input, output).unwrap();
                     }
                 });

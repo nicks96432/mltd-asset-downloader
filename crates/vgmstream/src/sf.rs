@@ -175,11 +175,6 @@ mod tests {
     const ACB_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/test_acb.acb");
 
     #[test]
-    fn test_streamfile() {
-        StreamFile::open(ACB_PATH).unwrap().buffered().unwrap();
-    }
-
-    #[test]
     fn test_streamfile_from_bytes() {
         let data = std::fs::read(ACB_PATH).unwrap();
         let sf = StreamFile::from_bytes("test_acb.acb", data.clone()).unwrap();

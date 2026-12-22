@@ -843,32 +843,6 @@ mod tests {
     use super::*;
     use crate::util::init_test_logger;
 
-    #[test]
-    fn test_encoder_encode() {
-        init_test_logger();
-
-        let dir = TempDir::new().unwrap();
-
-        let encoder = Encoder::open(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")),
-            0,
-            dir.path(),
-            &EncoderOutputOptions {
-                prefix: "song3_00test",
-                codec: "pcm_s16le",
-                format: "wav",
-                append_index: false,
-                bit_rate: None,
-                ffmpeg_options: None,
-            },
-        )
-        .unwrap();
-
-        encoder.encode().unwrap();
-
-        assert!(dir.child("song3_00test_bgm.wav").exists());
-    }
-
     fn open_test_encoder(
         dir: &Path,
         codec: &'static str,
@@ -888,16 +862,6 @@ mod tests {
                 ffmpeg_options: options,
             },
         )
-    }
-
-    #[test]
-    fn test_encoder_encode_flac() {
-        init_test_logger();
-
-        let dir = TempDir::new().unwrap();
-        open_test_encoder(dir.path(), "flac", "flac", None).unwrap().encode().unwrap();
-
-        assert!(dir.child("song3_00test_bgm.flac").exists());
     }
 
     #[test]

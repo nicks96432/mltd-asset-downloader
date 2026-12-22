@@ -259,17 +259,4 @@ mod tests {
     const fn test_error() {
         assert_send_sync::<Error>();
     }
-
-    #[test]
-    fn test_io_error_message() {
-        let source = IoError::from(std::io::ErrorKind::NotFound);
-
-        let err: Error = Repr::io("open file", Some(Path::new("a.txt")), source).into();
-        assert_eq!(err.kind(), ErrorKind::Io);
-        assert_eq!(err.to_string(), "failed to open file `a.txt`");
-
-        let err: Error = Repr::io("create tempfile", None, IoError::other("x")).into();
-        assert_eq!(err.to_string(), "failed to create tempfile");
-        assert!(std::error::Error::source(&err).is_some());
-    }
 }

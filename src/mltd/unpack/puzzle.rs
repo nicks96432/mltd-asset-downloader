@@ -264,21 +264,11 @@ mod tests {
             let full = pattern(width, height);
             let (texture, rects) = cut(&full, side);
 
-            let solved = solve_puzzle("any_name", &views(&texture, &rects)).unwrap();
-
-            assert!(solved.len() == 1 && solved[0] == full, "{width}x{height} is not restored");
+            for order in [rects, [rects[1], rects[0]]] {
+                let solved = solve_puzzle("any_name", &views(&texture, &order)).unwrap();
+                assert!(solved.len() == 1 && solved[0] == full, "{width}x{height} is not restored");
+            }
         }
-    }
-
-    #[test]
-    fn test_solve_simple_puzzle_any_order() {
-        let full = pattern(1280, 720);
-        let (texture, rects) = cut(&full, 1024);
-
-        let reversed = [rects[1], rects[0]];
-        let solved = solve_puzzle("any_name", &views(&texture, &reversed)).unwrap();
-
-        assert!(solved.len() == 1 && solved[0] == full);
     }
 
     #[test]

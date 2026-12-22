@@ -653,15 +653,10 @@ mod tests {
     }
 
     #[test]
-    fn test_vgmstream_format() {
+    fn test_vgmstream_format_and_setup() {
         let vgmstream = open_vgmstream();
-        let format = vgmstream.format().unwrap();
+        assert_eq!(vgmstream.format().unwrap(), ACB_FORMAT.to_owned());
 
-        assert_eq!(format, ACB_FORMAT.to_owned());
-    }
-
-    #[test]
-    fn test_vgmstream_setup() {
         let mut vgmstream = VgmStream::new().unwrap();
         let mut sf = StreamFile::open(ACB_PATH).unwrap();
 

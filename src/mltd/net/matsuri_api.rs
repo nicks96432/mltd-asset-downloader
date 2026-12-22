@@ -192,6 +192,7 @@ mod tests {
     use crate::util::init_test_logger;
 
     #[tokio::test]
+    #[ignore = "requires network access to Matsuri API"]
     async fn test_get_asset_version() {
         init_test_logger();
 
@@ -207,6 +208,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires network access to Matsuri API"]
     async fn test_latest_asset_version() {
         init_test_logger();
 
@@ -222,6 +224,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires network access to Matsuri API"]
     async fn test_all_asset_versions() {
         init_test_logger();
 
