@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use image::{DynamicImage, GenericImageView, SubImage, imageops};
+use image::{DynamicImage, GenericImageView, RgbaImage, SubImage, imageops};
 use thiserror::Error as ThisError;
 
 use crate::error::{Error as CrateError, Repr, Result};
@@ -44,8 +44,8 @@ impl From<Error> for CrateError {
 
 /// Solves a puzzle.
 ///
-/// Pieces are given in the order of their sprite names, which is the order of the puzzle pieces
-/// recognized by the name of the texture.
+/// Pieces are views of the texture. They are given in the order of their sprite names,
+/// which is the order of the puzzle pieces recognized by the name of the texture.
 ///
 /// # Errors
 ///
@@ -59,21 +59,20 @@ impl From<Error> for CrateError {
 ///
 /// // a 16:9 image cut into a 1022x720 main piece and a 720x258 strip in a 1024x1024 texture
 /// let texture = DynamicImage::new_rgba8(1024, 1024);
-/// let pieces = [texture.view(1, 303, 1022, 720), texture.view(1, 1, 720, 258)];
+/// let pieces = [texture.view(1, 1, 1022, 720), texture.view(1, 765, 720, 258)];
 ///
-/// let images = solve_puzzle("bg2d_t0084", &texture, &pieces).unwrap();
+/// let images = solve_puzzle("bg2d_t0084", &pieces).unwrap();
 /// assert_eq!(images.len(), 1);
 /// assert_eq!((images[0].width(), images[0].height()), (1280, 720));
 /// ```
 pub fn solve_puzzle(
     texture_name: &str,
-    img: &DynamicImage,
     pieces: &[SubImage<&DynamicImage>],
 ) -> Result<Vec<DynamicImage>> {
     static CARD_REGEX: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(CARD_PATTERN).expect("valid pattern"));
 
-    if let Some(puzzle_img) = solve_simple_puzzle(img, pieces) {
+    if let Some(puzzle_img) = solve_simple_puzzle(pieces) {
         tracing::debug!(texture_name, "solved as a two-piece 16:9 puzzle");
         return Ok(vec![puzzle_img]);
     }
@@ -101,24 +100,23 @@ pub fn solve_puzzle(
         .0
         .iter()
         .map(|image_pieces| {
-            let mut puzzle_img = DynamicImage::new_rgba8(width, height);
+            let mut puzzle_img = RgbaImage::new(width, height);
             for (piece, &(x, y)) in image_pieces.iter().zip(&CARD_PIECES) {
-                imageops::overlay(&mut puzzle_img, &crop_piece(img, piece), x, y);
+                imageops::replace(&mut puzzle_img, &crop_piece(piece), x, y);
             }
 
-            puzzle_img
+            puzzle_img.into()
         })
         .collect();
 
     Ok(puzzle_imgs)
 }
 
-/// Crops a piece out of the image of a texture, whose origin is the bottom left corner, and
-/// flips it vertically.
-fn crop_piece(img: &DynamicImage, piece: &SubImage<&DynamicImage>) -> DynamicImage {
+/// Copies a piece out of the image of its texture.
+fn crop_piece(piece: &SubImage<&DynamicImage>) -> RgbaImage {
     let (x, y) = piece.offsets();
 
-    img.crop_imm(x, y, piece.width(), piece.height()).flipv()
+    piece.inner().crop_imm(x, y, piece.width(), piece.height()).into_rgba8()
 }
 
 /// Solves the puzzle of an 16:9 image, which is cut into two pieces.
@@ -130,10 +128,7 @@ fn crop_piece(img: &DynamicImage, piece: &SubImage<&DynamicImage>) -> DynamicIma
 /// # Returns
 ///
 /// [`None`] if the pieces are not cut this way.
-fn solve_simple_puzzle(
-    img: &DynamicImage,
-    pieces: &[SubImage<&DynamicImage>],
-) -> Option<DynamicImage> {
+fn solve_simple_puzzle(pieces: &[SubImage<&DynamicImage>]) -> Option<DynamicImage> {
     let [first, second] = pieces else {
         return None;
     };
@@ -142,9 +137,10 @@ fn solve_simple_puzzle(
         |piece: &SubImage<&DynamicImage>| u64::from(piece.width()) * u64::from(piece.height());
     let (main, strip) = if area(first) >= area(second) { (first, second) } else { (second, first) };
 
-    if main.width() + 2 != img.width() || strip.width() != main.height() {
+    let texture_width = main.inner().width();
+    if main.width() + 2 != texture_width || strip.width() != main.height() {
         tracing::trace!(
-            texture_width = img.width(),
+            texture_width,
             main = ?(main.width(), main.height()),
             strip = ?(strip.width(), strip.height()),
             "pieces do not fit the two-piece layout"
@@ -152,16 +148,12 @@ fn solve_simple_puzzle(
         return None;
     }
 
-    let mut puzzle_img = DynamicImage::new_rgba8(main.width() + strip.height(), main.height());
-    imageops::overlay(&mut puzzle_img, &crop_piece(img, main), 0, 0);
-    imageops::overlay(
-        &mut puzzle_img,
-        &crop_piece(img, strip).rotate270(),
-        i64::from(main.width()),
-        0,
-    );
+    let mut puzzle_img = RgbaImage::new(main.width() + strip.height(), main.height());
+    imageops::replace(&mut puzzle_img, &crop_piece(main), 0, 0);
+    let strip = imageops::rotate270(&crop_piece(strip));
+    imageops::replace(&mut puzzle_img, &strip, i64::from(main.width()), 0);
 
-    Some(puzzle_img)
+    Some(puzzle_img.into())
 }
 
 /// Gets the name of the image and the position of a texture that is one of its strips, e.g.
@@ -234,8 +226,8 @@ mod tests {
 
     /// Cuts an image into a main piece and a strip and puts them in a texture of side `side`.
     ///
-    /// Returns the image of the texture, whose origin is the bottom left corner, and the
-    /// rectangles of the pieces `(x, y, width, height)`.
+    /// Returns the upright image of the texture, and the rectangles of the pieces
+    /// `(x, y, width, height)`, whose origin is the bottom left corner.
     fn cut(img: &DynamicImage, side: u32) -> (DynamicImage, [(u32, u32, u32, u32); 2]) {
         let height = img.height();
         let main_width = side - 2;
@@ -248,14 +240,19 @@ mod tests {
         imageops::overlay(&mut texture, &main.flipv(), 1, 1);
         imageops::overlay(&mut texture, &strip.flipv(), 1, i64::from(height) + 2);
 
-        (texture, [(1, 1, main_width, height), (1, height + 2, height, strip_width)])
+        (
+            texture.flipv(),
+            [(1, 1, main_width, height), (1, height + 2, height, strip_width)],
+        )
     }
 
+    /// Views the `rects` of an texture, whose origin is the bottom left corner.
     fn views<'a>(
         texture: &'a DynamicImage,
         rects: &[(u32, u32, u32, u32)],
     ) -> Vec<SubImage<&'a DynamicImage>> {
-        rects.iter().map(|&(x, y, w, h)| texture.view(x, y, w, h)).collect()
+        let height = texture.height();
+        rects.iter().map(|&(x, y, w, h)| texture.view(x, height - y - h, w, h)).collect()
     }
 
     #[test]
@@ -267,21 +264,11 @@ mod tests {
             let full = pattern(width, height);
             let (texture, rects) = cut(&full, side);
 
-            let solved = solve_puzzle("any_name", &texture, &views(&texture, &rects)).unwrap();
-
-            assert!(solved.len() == 1 && solved[0] == full, "{width}x{height} is not restored");
+            for order in [rects, [rects[1], rects[0]]] {
+                let solved = solve_puzzle("any_name", &views(&texture, &order)).unwrap();
+                assert!(solved.len() == 1 && solved[0] == full, "{width}x{height} is not restored");
+            }
         }
-    }
-
-    #[test]
-    fn test_solve_simple_puzzle_any_order() {
-        let full = pattern(1280, 720);
-        let (texture, rects) = cut(&full, 1024);
-
-        let reversed = [rects[1], rects[0]];
-        let solved = solve_puzzle("any_name", &texture, &views(&texture, &reversed)).unwrap();
-
-        assert!(solved.len() == 1 && solved[0] == full);
     }
 
     #[test]
@@ -289,50 +276,66 @@ mod tests {
         // the main piece does not take the width of the texture
         let (texture, rects) = cut(&pattern(1280, 720), 1024);
         let narrow = [(1, 1, 1000, 720), rects[1]];
-        let error = solve_puzzle("bg2d_a0001", &texture, &views(&texture, &narrow)).unwrap_err();
+        let error = solve_puzzle("bg2d_a0001", &views(&texture, &narrow)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Puzzle);
 
         // two icons of the same size are not pieces of an image
         let texture = pattern(256, 512);
         let icons = [(1, 1, 104, 104), (107, 1, 104, 104)];
-        let error = solve_puzzle("014mir0011_0_m", &texture, &views(&texture, &icons)).unwrap_err();
+        let error = solve_puzzle("014mir0011_0_m", &views(&texture, &icons)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Puzzle);
 
         // a single piece or more than two pieces are not solved either
         let single = [(1, 1, 254, 366)];
-        assert!(solve_puzzle("jacket_harm4u", &texture, &views(&texture, &single)).is_err());
+        assert!(solve_puzzle("jacket_harm4u", &views(&texture, &single)).is_err());
         let many = [(1, 1, 50, 50), (60, 1, 50, 50), (120, 1, 50, 50)];
-        assert!(solve_puzzle("icon_014mir0123", &texture, &views(&texture, &many)).is_err());
+        assert!(solve_puzzle("icon_014mir0123", &views(&texture, &many)).is_err());
 
         // cards that do not have exactly 6 pieces for each of the 2 images are not solved
         let texture = pattern(1024, 1024);
         for count in [0, 1, 3, 4, 10, 11, 13, 14] {
             let rects: Vec<_> = (0..count).map(|i| (1 + i * 60, 1, 50, 50)).collect();
-            let result = solve_puzzle("014mir0011_0", &texture, &views(&texture, &rects));
+            let result = solve_puzzle("014mir0011_0", &views(&texture, &rects));
             assert_eq!(result.unwrap_err().kind(), ErrorKind::Puzzle, "{count} pieces");
         }
     }
 
-    /// Opens an image in the `tests` directory.
+    #[test]
+    fn test_solve_keeps_transparent_pixels() {
+        let mut full = pattern(1280, 720).into_rgba8();
+        for (i, pixel) in full.pixels_mut().enumerate() {
+            pixel.0[3] = u8::try_from(i % 256).unwrap();
+        }
+        let full = DynamicImage::ImageRgba8(full);
+
+        let mut texture = RgbaImage::new(1024, 1024);
+        let main = full.crop_imm(0, 0, 1022, 720).into_rgba8();
+        let strip = full.crop_imm(1022, 0, 258, 720).rotate90().into_rgba8();
+        imageops::replace(&mut texture, &main, 1, 1);
+        imageops::replace(&mut texture, &strip, 1, 722);
+        let texture = DynamicImage::ImageRgba8(texture);
+
+        let pieces = [texture.view(1, 1, 1022, 720), texture.view(1, 722, 720, 258)];
+        let solved = solve_puzzle("any_name", &pieces).unwrap();
+
+        assert!(solved.len() == 1 && solved[0] == full);
+    }
+
     fn open(name: &str) -> DynamicImage {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name);
 
         image::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
-    /// Solves the puzzle of a real texture, whose pieces are the sprites in its bundle.
-    ///
-    /// `rects` are the rectangles of the sprites in the order of their names.
     fn assert_solves(
         texture_name: &str,
         texture: &str,
         rects: &[(u32, u32, u32, u32)],
         expected: &[&str],
     ) {
-        // the rectangles of sprites are measured from the bottom left corner
-        let texture = open(texture).flipv();
+        let texture = open(texture);
 
-        let solved = solve_puzzle(texture_name, &texture, &views(&texture, rects)).unwrap();
+        let solved = solve_puzzle(texture_name, &views(&texture, rects)).unwrap();
 
         assert_eq!(solved.len(), expected.len(), "{texture_name}");
         for (solved, expected) in solved.iter().zip(expected) {

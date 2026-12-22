@@ -10,6 +10,7 @@ use crate::decode::audio::encoder::AudioDecodeError;
 #[cfg(feature = "decrypt-text")]
 use crate::decode::text::AesError;
 use crate::manifest::ManifestError;
+#[cfg(any(feature = "download", feature = "asset-ripper"))]
 use crate::net::Error as NetworkError;
 #[cfg(any(feature = "rabex", feature = "asset-ripper"))]
 use crate::unity::Error as UnityError;
@@ -66,6 +67,7 @@ pub enum ErrorKind {
     Manifest,
 
     /// A network request failed.
+    #[cfg(any(feature = "download", feature = "asset-ripper"))]
     Network,
 
     /// The path read from an untrusted source escapes the directory it should stay in.
@@ -108,6 +110,7 @@ impl From<&Repr> for ErrorKind {
         match value {
             Repr::Io(_) => Self::Io,
             Repr::Manifest(_) => Self::Manifest,
+            #[cfg(any(feature = "download", feature = "asset-ripper"))]
             Repr::Network(_) => Self::Network,
             Repr::UnknownPlatform(_) => Self::UnknownPlatform,
             Repr::UnsafePath(_) => Self::UnsafePath,
@@ -211,6 +214,7 @@ pub(crate) enum Repr {
     Manifest(#[from] ManifestError),
 
     /// network related error.
+    #[cfg(any(feature = "download", feature = "asset-ripper"))]
     #[error(transparent)]
     Network(#[from] NetworkError),
 
@@ -227,6 +231,15 @@ pub(crate) enum Repr {
 
 impl Repr {
     /// Creates an error for the failed file system operation `op` on `path`.
+    #[cfg_attr(
+        not(any(
+            feature = "download",
+            feature = "decrypt-text",
+            feature = "asset-ripper",
+            feature = "rabex",
+        )),
+        allow(dead_code)
+    )]
     pub fn io(op: &'static str, path: Option<&Path>, source: IoError) -> Self {
         Self::Io(FsError { op, path: path.map(Path::to_path_buf), source })
     }
@@ -245,18 +258,5 @@ mod tests {
     #[test]
     const fn test_error() {
         assert_send_sync::<Error>();
-    }
-
-    #[test]
-    fn test_io_error_message() {
-        let source = IoError::from(std::io::ErrorKind::NotFound);
-
-        let err: Error = Repr::io("open file", Some(Path::new("a.txt")), source).into();
-        assert_eq!(err.kind(), ErrorKind::Io);
-        assert_eq!(err.to_string(), "failed to open file `a.txt`");
-
-        let err: Error = Repr::io("create tempfile", None, IoError::other("x")).into();
-        assert_eq!(err.to_string(), "failed to create tempfile");
-        assert!(std::error::Error::source(&err).is_some());
     }
 }

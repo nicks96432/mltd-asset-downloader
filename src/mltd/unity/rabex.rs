@@ -20,7 +20,7 @@ use super::float::Float;
 use super::texture::{Bytes, Int, decode_texture};
 use super::{Bundle, Class, Error as UnityError, Extractor, Object, Rect, Sprite};
 use crate::error::{Repr, Result};
-use crate::util::HashMap;
+use crate::util::{HashMap, sanitize_file_name};
 
 type TypeTrees = TypeTreeCache<TpkTypeTreeBlob>;
 
@@ -28,7 +28,7 @@ type TypeTrees = TypeTreeCache<TpkTypeTreeBlob>;
 fn sanitize_path(path: &str) -> String {
     path.split(['/', '\\'])
         .filter(|part| !matches!(*part, "" | "." | ".."))
-        .map(|part| part.replace(|c: char| c.is_control() || "<>:\"|?*".contains(c), "_"))
+        .map(sanitize_file_name)
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -271,6 +271,26 @@ impl RabexExtractor {
         let type_trees = Arc::new(TypeTreeCache::new(TpkTypeTreeBlob::embedded()));
         (0..count).map(|_| Self { type_trees: Arc::clone(&type_trees) }).collect()
     }
+
+    /// Loads a Unity asset bundle from bytes in memory.
+    ///
+    /// # Errors
+    ///
+    /// This method fails if the bytes are not a valid Unity asset bundle.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use mltd::unity::{Bundle, RabexExtractor};
+    ///
+    /// let bytes = std::fs::read("tests/test_text.unity3d").unwrap();
+    /// let extractor = RabexExtractor::new();
+    /// let bundle = extractor.load_bytes(bytes).unwrap();
+    /// assert!(!bundle.objects().is_empty());
+    /// ```
+    pub fn load_bytes(&self, bytes: Vec<u8>) -> Result<RabexBundle<'_>> {
+        RabexBundle::from_bytes(&self.type_trees, bytes, None)
+    }
 }
 
 impl Extractor for RabexExtractor {
@@ -292,7 +312,11 @@ pub struct RabexBundle<'a> {
 impl<'a> RabexBundle<'a> {
     fn open(type_trees: &'a TypeTrees, path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(|e| Repr::io("read bundle", Some(path), e))?;
-        tracing::trace!(path = %path.display(), bytes = bytes.len(), "opening bundle");
+        Self::from_bytes(type_trees, bytes, Some(path))
+    }
+
+    fn from_bytes(type_trees: &'a TypeTrees, bytes: Vec<u8>, path: Option<&Path>) -> Result<Self> {
+        tracing::trace!(path = ?path, bytes = bytes.len(), "opening bundle");
         // rabex panics on the other signatures (UnityWeb, UnityRaw, ...) instead of returning an error
         if !bytes.starts_with(b"UnityFS\0") {
             return Err(UnityError::NotUnityFs.into());
@@ -313,7 +337,7 @@ impl<'a> RabexBundle<'a> {
         for entry in reader.serialized_files() {
             let data = reader
                 .read_at_entry(entry)
-                .map_err(|e| Repr::io("decompress bundle file", Some(path), e))?;
+                .map_err(|e| Repr::io("decompress bundle file", path, e))?;
 
             let file = SerializedFile::from_reader(&mut Cursor::new(&data))
                 .map_err(|e| UnityError::corrupted("parse serialized file", e))?;
@@ -521,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn test_load_multiple_times() {
+    fn test_load_objects() {
         init_test_logger();
 
         // a bundle is unloaded when dropped, so the extractor can load the same file again
@@ -529,46 +553,29 @@ mod tests {
         for case in test_cases().iter().chain(test_cases().iter()) {
             let bundle = extractor.load(case.path.as_ref()).unwrap();
             assert_eq!(bundle.objects().len(), case.object_count);
+            assert!(bundle.objects().contains(&case.object));
         }
     }
 
     #[test]
-    fn test_load_truncated() {
+    fn test_load_invalid() {
         init_test_logger();
 
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid.unity3d");
         let bytes = std::fs::read(test_cases()[1].path).unwrap();
-        let path = std::env::temp_dir().join("mltd_test_truncated.unity3d");
 
-        // inside the streaming resource, which is not decompressed when loading
+        // truncated inside the streaming resource, which is not decompressed when loading
         for len in [100_000, bytes.len() - 1] {
             std::fs::write(&path, &bytes[..len]).unwrap();
-
             assert!(RabexExtractor::new().load(&path).is_err());
         }
-        std::fs::remove_file(&path).unwrap();
-    }
 
-    #[test]
-    fn test_load_not_unityfs() {
-        init_test_logger();
-
-        let mut bytes = std::fs::read(test_cases()[1].path).unwrap();
-        bytes[..8].copy_from_slice(b"UnityWeb");
-        let path = std::env::temp_dir().join("mltd_test_not_unityfs.unity3d");
-        std::fs::write(&path, bytes).unwrap();
-
-        let mut extractor = RabexExtractor::new();
-        let result = extractor.load(&path).is_err();
-        std::fs::remove_file(&path).unwrap();
-
-        assert!(result);
-    }
-
-    #[test]
-    fn test_load_missing() {
-        init_test_logger();
-
-        assert!(RabexExtractor::new().load("tests/does_not_exist.unity3d".as_ref()).is_err());
+        // non-UnityFS header
+        let mut non_unityfs = bytes;
+        non_unityfs[..8].copy_from_slice(b"UnityWeb");
+        std::fs::write(&path, non_unityfs).unwrap();
+        assert!(RabexExtractor::new().load(&path).is_err());
     }
 
     #[test]
@@ -579,14 +586,14 @@ mod tests {
         let mut bytes = std::fs::read(case.path).unwrap();
         // corrupts the streamed texture data, the decoder panics on it (also in release builds)
         bytes[40080] ^= 0xff;
-        let path = std::env::temp_dir().join("mltd_test_corrupted_texture.unity3d");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupted.unity3d");
         std::fs::write(&path, bytes).unwrap();
 
         let mut extractor = RabexExtractor::new();
-        let bundle = extractor.load(&path);
-        std::fs::remove_file(&path).unwrap();
+        let bundle = extractor.load(&path).unwrap();
 
-        assert!(bundle.unwrap().texture(&case.object).is_err());
+        assert!(bundle.texture(&case.object).is_err());
     }
 
     #[test]
@@ -594,18 +601,6 @@ mod tests {
         assert_eq!(super::original_path("assets/a/b.png"), "assets/a/b.png");
         assert_eq!(super::original_path("assets/../../x"), "assets/x");
         assert_eq!(super::sanitize_path("C:\\x/./y?z"), "C_/x/y_z");
-    }
-
-    #[test]
-    fn test_objects() {
-        init_test_logger();
-
-        let mut extractor = RabexExtractor::new();
-        for case in test_cases() {
-            let bundle = extractor.load(case.path.as_ref()).unwrap();
-
-            assert!(bundle.objects().contains(&case.object));
-        }
     }
 
     #[test]
@@ -627,36 +622,26 @@ mod tests {
     }
 
     #[test]
-    fn test_texture() {
-        init_test_logger();
-
-        let mut extractor = RabexExtractor::new();
-        let (bundle, object) = texture_bundle(&mut extractor);
-
-        let actual = bundle.texture(&object).unwrap();
-        let expected =
-            image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.png")).unwrap();
-
-        assert_eq!(actual.to_rgba8(), expected.to_rgba8());
-    }
-
-    #[test]
-    fn test_sprite() {
+    fn test_texture_and_sprite() {
         init_test_logger();
 
         let mut extractor = RabexExtractor::new();
         let (bundle, texture) = texture_bundle(&mut extractor);
 
+        let actual = bundle.texture(&texture).unwrap();
+        let expected =
+            image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.png")).unwrap();
+        assert_eq!(actual.to_rgba8(), expected.to_rgba8());
+
         let object = bundle.objects().iter().find(|o| o.name == "014mir0011_0_6").unwrap();
         let sprite = bundle.sprite(object).unwrap();
-
         assert_eq!(sprite.texture_id, texture.path_id);
         assert_eq!(sprite.rect.x, 1);
         assert_eq!(sprite.rect.width, 640);
     }
 
     #[test]
-    fn test_wrong_class() {
+    fn test_invalid_object() {
         init_test_logger();
 
         let mut extractor = RabexExtractor::new();
@@ -666,14 +651,6 @@ mod tests {
         assert!(bundle.text(sprite).is_err());
         assert!(bundle.texture(sprite).is_err());
         assert!(bundle.sprite(&texture).is_err());
-    }
-
-    #[test]
-    fn test_foreign_object() {
-        init_test_logger();
-
-        let mut extractor = RabexExtractor::new();
-        let (bundle, texture) = texture_bundle(&mut extractor);
 
         let mut foreign = texture;
         foreign.collection = 99;

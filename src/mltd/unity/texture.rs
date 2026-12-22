@@ -85,11 +85,16 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
-/// Block layout of a compressed format: (block width, block height, bytes per block).
-fn block_layout(format: i32) -> Option<(usize, usize, usize)> {
-    const ASTC_BLOCKS: [usize; 6] = [4, 5, 6, 8, 10, 12];
+struct BlockLayout {
+    width: u32,
+    height: u32,
+    bytes: u64,
+}
 
-    Some(match format {
+fn block_layout(format: i32) -> Option<BlockLayout> {
+    const ASTC_BLOCKS: [u32; 6] = [4, 5, 6, 8, 10, 12];
+
+    let (width, height, bytes) = match format {
         10 | 34 | 41 | 42 | 45 | 46 => (4, 4, 8),
         12 | 25 | 43 | 47 => (4, 4, 16),
         // ASTC_RGB_{4x4..12x12} and ASTC_RGBA_{4x4..12x12}
@@ -98,24 +103,35 @@ fn block_layout(format: i32) -> Option<(usize, usize, usize)> {
             (block, block, 16)
         }
         _ => return None,
-    })
+    };
+
+    Some(BlockLayout { width, height, bytes })
 }
 
-/// Size of the first mip level in bytes for formats with a non-block layout.
-fn mip0_size(format: i32, width: usize, height: usize) -> Option<usize> {
-    Some(match format {
-        1 => width * height,
-        3 => width * height * 3,
-        4 | 5 | 14 => width * height * 4,
-        // PVRTC_RGB2 / PVRTC_RGBA2
-        30 | 31 => (width.max(16) * height.max(8) * 2).div_ceil(8),
-        // PVRTC_RGB4 / PVRTC_RGBA4
-        32 | 33 => (width.max(8) * height.max(8) * 4).div_ceil(8),
+/// Size of the first mip level in bytes.
+///
+/// # Errors
+///
+/// Fails when the format is unsupported or the size does not fit in a `u64`.
+fn mip0_size(format: i32, width: u32, height: u32) -> Result<u64, String> {
+    let (cols, rows, bytes_per_block) = match format {
+        1 => (width, height, 1),
+        3 => (width, height, 3),
+        4 | 5 | 14 => (width, height, 4),
+        // PVRTC_RGB2 / PVRTC_RGBA2, 2 bits per pixel
+        30 | 31 => (width.max(16).div_ceil(4), height.max(8), 1),
+        // PVRTC_RGB4 / PVRTC_RGBA4, 4 bits per pixel
+        32 | 33 => (width.max(8).div_ceil(2), height.max(8), 1),
         _ => {
-            let (bw, bh, bytes) = block_layout(format)?;
-            width.div_ceil(bw) * height.div_ceil(bh) * bytes
+            let layout = block_layout(format)
+                .ok_or_else(|| format!("unsupported texture format {format}"))?;
+            (width.div_ceil(layout.width), height.div_ceil(layout.height), layout.bytes)
         }
-    })
+    };
+
+    (u64::from(cols) * u64::from(rows))
+        .checked_mul(bytes_per_block)
+        .ok_or_else(|| format!("texture size {width}x{height} is too large"))
 }
 
 /// Decodes the first mip level of a texture to RGBA8. Rows are in Unity order (bottom-up).
@@ -129,11 +145,10 @@ pub(super) fn decode_texture(
     height: u32,
     data: &[u8],
 ) -> Result<RgbaImage, String> {
-    let (cols, rows) = (width as usize, height as usize);
-    let size = mip0_size(format, cols, rows)
-        .ok_or_else(|| format!("unsupported texture format {format}"))?;
-    let data = data
-        .get(..size)
+    let size = mip0_size(format, width, height)?;
+    let data = usize::try_from(size)
+        .ok()
+        .and_then(|size| data.get(..size))
         .ok_or_else(|| format!("texture data has {} bytes but {size} are required", data.len()))?;
 
     let raw = match format {
@@ -143,10 +158,16 @@ pub(super) fn decode_texture(
         5 => data.as_chunks::<4>().0.iter().flat_map(|[a, r, g, b]| [*r, *g, *b, *a]).collect(),
         14 => data.as_chunks::<4>().0.iter().flat_map(|[b, g, r, a]| [*r, *g, *b, *a]).collect(),
         _ => {
-            let mut pixels = vec![0_u32; cols * rows];
+            let (cols, rows) = (width as usize, height as usize);
+            let pixel_count = cols
+                .checked_mul(rows)
+                .filter(|count| {
+                    count.checked_mul(4).is_some_and(|len| isize::try_from(len).is_ok())
+                })
+                .ok_or_else(|| format!("texture size {width}x{height} is too large"))?;
+            let mut pixels = vec![0_u32; pixel_count];
             decode_compressed(format, data, cols, rows, &mut pixels)?;
 
-            // decoders output packed BGRA
             pixels
                 .iter()
                 .flat_map(|p| {
@@ -168,7 +189,8 @@ fn decode_compressed(
     out: &mut [u32],
 ) -> Result<(), String> {
     // the decoders index their lookup tables with values read from the data and panic on
-    // malformed blocks, which must not take the whole process down
+    // malformed blocks, which must not take the whole process down. This has no effect on
+    // targets that abort on panic, such as WASI.
     catch_unwind(AssertUnwindSafe(|| {
         let result = match format {
             10 => t2d::decode_bc1(data, w, h, out),
@@ -184,8 +206,8 @@ fn decode_compressed(
             46 => t2d::decode_etc2_rgba1(data, w, h, out),
             47 => t2d::decode_etc2_rgba8(data, w, h, out),
             48..=59 => {
-                let (bw, bh, _) = block_layout(format).ok_or("unsupported ASTC block size")?;
-                t2d::decode_astc(data, w, h, bw, bh, out)
+                let layout = block_layout(format).ok_or("unsupported ASTC block size")?;
+                t2d::decode_astc(data, w, h, layout.width as usize, layout.height as usize, out)
             }
             _ => return Err(format!("unsupported texture format {format}")),
         };
@@ -193,4 +215,26 @@ fn decode_compressed(
         result.map_err(str::to_owned)
     }))
     .unwrap_or_else(|_| Err("texture data is malformed".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mip0_size() {
+        assert_eq!(mip0_size(4, 3, 5), Ok(60));
+        assert_eq!(mip0_size(30, 4, 4), Ok(32));
+        assert_eq!(mip0_size(33, 16, 16), Ok(128));
+        assert_eq!(mip0_size(47, 5, 4), Ok(32));
+        assert_eq!(mip0_size(47, 65536, 65536), Ok(1 << 32));
+        assert!(mip0_size(4, u32::MAX, u32::MAX).is_err());
+        assert!(mip0_size(-1, 4, 4).is_err());
+    }
+
+    #[test]
+    fn test_decode_texture_too_large() {
+        assert!(decode_texture(47, 65536, 65536, &[]).is_err());
+        assert!(decode_texture(4, u32::MAX, u32::MAX, &[]).is_err());
+    }
 }

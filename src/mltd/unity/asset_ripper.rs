@@ -688,83 +688,56 @@ mod tests {
     }
 
     #[test]
-    fn test_load_objects() {
+    fn test_asset_ripper() {
         init_test_logger();
 
         let Some(mut asset_ripper) = start(56789) else { return };
+        let cases = test_cases();
 
         // a bundle is unloaded when dropped, so the next file can be loaded
-        for case in test_cases() {
+        for case in &cases {
             let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
 
             assert_eq!(bundle.objects().len(), case.object_count);
             assert!(bundle.objects().iter().any(|o| case.matches(o)));
         }
-    }
 
-    #[test]
-    fn test_text() {
-        init_test_logger();
+        // text extraction
+        {
+            let case = &cases[0];
+            let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
+            let object = bundle.objects().iter().find(|o| case.matches(o)).unwrap();
 
-        let Some(mut asset_ripper) = start(56790) else { return };
-        let case = &test_cases()[0];
-        let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
-        let object = bundle.objects().iter().find(|o| case.matches(o)).unwrap();
+            let expected =
+                std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb"));
+            assert_eq!(bundle.text(object).unwrap(), expected.unwrap());
+        }
 
-        let expected = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb"));
-        assert_eq!(bundle.text(object).unwrap(), expected.unwrap());
-    }
+        // texture, sprite, wrong class, and serialized JSON
+        {
+            let case = &cases[1];
+            let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
+            let texture = bundle.objects().iter().find(|o| case.matches(o)).unwrap();
 
-    #[test]
-    fn test_texture_and_sprite() {
-        init_test_logger();
+            let actual = bundle.texture(texture).unwrap();
+            let expected =
+                image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.png")).unwrap();
+            assert_eq!(actual.to_rgba8(), expected.to_rgba8());
 
-        let Some(mut asset_ripper) = start(56791) else { return };
-        let case = &test_cases()[1];
-        let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
-        let texture = bundle.objects().iter().find(|o| case.matches(o)).unwrap();
+            let object = bundle.objects().iter().find(|o| o.name == "014mir0011_0_6").unwrap();
+            let sprite = bundle.sprite(object).unwrap();
+            assert_eq!(sprite.texture_id, texture.path_id);
+            assert_eq!(sprite.rect.x, 1);
+            assert_eq!(sprite.rect.width, 640);
 
-        let actual = bundle.texture(texture).unwrap();
-        let expected =
-            image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.png")).unwrap();
-        assert_eq!(actual.to_rgba8(), expected.to_rgba8());
+            assert!(bundle.text(object).is_err());
+            assert!(bundle.texture(object).is_err());
 
-        let object = bundle.objects().iter().find(|o| o.name == "014mir0011_0_6").unwrap();
-        let sprite = bundle.sprite(object).unwrap();
-        assert_eq!(sprite.texture_id, texture.path_id);
-        assert_eq!(sprite.rect.x, 1);
-        assert_eq!(sprite.rect.width, 640);
-    }
-
-    #[test]
-    fn test_wrong_class() {
-        init_test_logger();
-
-        let Some(mut asset_ripper) = start(56792) else { return };
-        let case = &test_cases()[1];
-        let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
-        let sprite = bundle.objects().iter().find(|o| o.class == Class::Sprite).unwrap();
-
-        assert!(bundle.text(sprite).is_err());
-        assert!(bundle.texture(sprite).is_err());
-    }
-
-    #[test]
-    fn test_serialized() {
-        init_test_logger();
-
-        let Some(mut asset_ripper) = start(56793) else { return };
-
-        // skipping acb and text assets because they are too large
-        let case = &test_cases()[1];
-        let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
-        let object = bundle.objects().iter().find(|o| case.matches(o)).unwrap();
-
-        let expected: serde_json::Value = serde_json::from_reader(
-            File::open(Path::new(case.path).with_extension("json")).unwrap(),
-        )
-        .unwrap();
-
-        assert_eq!(bundle.serialized(object).unwrap(), expected);
+            let expected_json: serde_json::Value = serde_json::from_reader(
+                File::open(Path::new(case.path).with_extension("json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(bundle.serialized(texture).unwrap(), expected_json);
+        }
     }
 }

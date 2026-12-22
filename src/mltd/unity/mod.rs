@@ -154,7 +154,7 @@ pub trait Extractor {
     where
         Self: 'a;
 
-    /// Loads an Unity asset bundle file from the specified path.
+    /// Loads a Unity asset bundle file from the specified path.
     ///
     /// # Errors
     ///

@@ -116,10 +116,7 @@ fn solve<'a>(
     texture: &Object,
     sprites: impl Iterator<Item = &'a Object>,
 ) -> Result<Vec<DynamicImage>> {
-    let upright = bundle.texture(texture)?;
-
-    // the rectangles of sprites are measured from the bottom left corner
-    let image = upright.flipv();
+    let image = bundle.texture(texture)?;
 
     let mut rects = Vec::new();
     for object in sprites {
@@ -144,7 +141,9 @@ fn solve<'a>(
             .rsplit_once('_')
             .and_then(|(_, n)| n.parse::<u32>().ok())
             .unwrap_or(u32::MAX);
-        rects.push((piece_number, &object.name, image.view(x, y, width, height)));
+        // the rectangles of sprites are measured from the bottom left corner
+        let top = image.height() - y - height;
+        rects.push((piece_number, &object.name, image.view(x, top, width, height)));
     }
     rects.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
 
@@ -156,11 +155,11 @@ fn solve<'a>(
         pieces = pieces.len(),
         "solving puzzle"
     );
-    let images = match solve_puzzle(&texture.name, &image, &pieces) {
+    let images = match solve_puzzle(&texture.name, &pieces) {
         Ok(images) => images,
         Err(e) => {
             tracing::warn!(error = ?e, filename = texture.name, "using original image");
-            vec![upright]
+            vec![image]
         }
     };
 

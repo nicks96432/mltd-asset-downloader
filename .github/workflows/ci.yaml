@@ -70,7 +70,7 @@ jobs:
           components: clippy
 
       - name: Lint
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --workspace -- -D warnings
 
   test:
     name: Test

@@ -181,7 +181,7 @@ pub async fn download_assets(args: &DownloaderArgs) -> Result<()> {
     };
 
     let entries = select_entries(&manifest, args).await?;
-    let total_size: usize = entries.iter().map(|(_, entry)| entry.2).sum();
+    let total_size: u64 = entries.iter().map(|(_, entry)| entry.2 as u64).sum();
 
     if entries.is_empty() {
         tracing::info!("no asset to download");
@@ -201,7 +201,7 @@ pub async fn download_assets(args: &DownloaderArgs) -> Result<()> {
     multi_progress.set_move_cursor(true);
 
     let main_progress_bar = multi_progress.add(create_progress_bar().with_message("total "));
-    main_progress_bar.set_length(total_size as u64);
+    main_progress_bar.set_length(total_size);
     main_progress_bar.tick();
 
     let failed = &AtomicUsize::new(0);

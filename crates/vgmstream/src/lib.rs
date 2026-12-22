@@ -125,7 +125,9 @@ pub struct VgmStream {
 /// Rust version of [`vgmstream_sys::libvgmstream_config_t`].
 ///
 /// Configures how vgmstream behaves internally when playing a file.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// The default value plays the file once, in its own sample format.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     // ignore forced (TXTP) config
     pub disable_config_override: bool,
@@ -161,8 +163,9 @@ pub struct Config {
     /// this type of downmixing is very simplistic and **not** recommended
     pub auto_downmix_channels: i32,
 
-    /// forces output buffer to be remixed into some sample format
-    pub force_sfmt: SampleFormat,
+    /// forces output buffer to be remixed into some sample format,
+    /// or [`None`] for the format of the file
+    pub force_sfmt: Option<SampleFormat>,
 }
 
 impl From<Config> for vgmstream_sys::libvgmstream_config_t {
@@ -183,7 +186,8 @@ impl From<Config> for vgmstream_sys::libvgmstream_config_t {
 
             stereo_track: value.stereo_track,
             auto_downmix_channels: value.auto_downmix_channels,
-            force_sfmt: value.force_sfmt.into(),
+            // 0 = not forced
+            force_sfmt: value.force_sfmt.map_or(0, Into::into),
         }
     }
 }
@@ -324,8 +328,8 @@ impl VgmStream {
     ///
     /// * some settings may be ignored in invalid or complex cases
     ///   (ex. TXTP with pre-configured options)
-    /// * once config is applied to current stream new [`Self::setup`] calls
-    ///   only apply to next [`Self::open`]
+    /// * once config is applied to current stream, new [`Self::setup`] calls are
+    ///   ignored until [`Self::close`]
     /// * pass [`None`] to clear current config
     /// * remember config may change format info like channels or output format
     ///   (recheck if calling after loading song)
@@ -649,15 +653,10 @@ mod tests {
     }
 
     #[test]
-    fn test_vgmstream_format() {
+    fn test_vgmstream_format_and_setup() {
         let vgmstream = open_vgmstream();
-        let format = vgmstream.format().unwrap();
+        assert_eq!(vgmstream.format().unwrap(), ACB_FORMAT.to_owned());
 
-        assert_eq!(format, ACB_FORMAT.to_owned());
-    }
-
-    #[test]
-    fn test_vgmstream_setup() {
         let mut vgmstream = VgmStream::new().unwrap();
         let mut sf = StreamFile::open(ACB_PATH).unwrap();
 
@@ -674,7 +673,7 @@ mod tests {
             fade_delay: 0f64,
             stereo_track: 0,
             auto_downmix_channels: 0,
-            force_sfmt: SampleFormat::Float,
+            force_sfmt: Some(SampleFormat::Float),
         };
         vgmstream.setup(Some(&config));
 

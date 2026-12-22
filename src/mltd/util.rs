@@ -1,13 +1,16 @@
 //! Utilities used in this crate.
 
-use std::io::Result;
 use std::path::{Component, Path, PathBuf};
-use std::pin::Pin;
-use std::task::{Context, Poll};
 
 use ahash::RandomState;
-use pin_project_lite::pin_project;
-use tokio::io::{AsyncRead, ReadBuf};
+#[cfg(feature = "download")]
+use {
+    pin_project_lite::pin_project,
+    std::io::Result,
+    std::pin::Pin,
+    std::task::{Context, Poll},
+    tokio::io::{AsyncRead, ReadBuf},
+};
 
 use crate::error::Repr;
 
@@ -22,6 +25,7 @@ pub trait Progress: Send {
     fn advance(&mut self, delta: u64);
 }
 
+#[cfg(feature = "download")]
 pin_project! {
     /// Adapter for [`tokio::io::AsyncRead`] to report progress.
     ///
@@ -35,6 +39,7 @@ pin_project! {
     }
 }
 
+#[cfg(feature = "download")]
 impl<'p, R: AsyncRead> ProgressReadAdapter<'p, R> {
     /// Create a new [`ProgressReadAdapter`] from a [`tokio::io::AsyncRead`]
     /// reader and an optional [`Progress`] receiver.
@@ -72,6 +77,7 @@ impl<'p, R: AsyncRead> ProgressReadAdapter<'p, R> {
     }
 }
 
+#[cfg(feature = "download")]
 impl<R: AsyncRead> AsyncRead for ProgressReadAdapter<'_, R> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -127,6 +133,39 @@ pub fn safe_join(base: &Path, path: &str) -> crate::error::Result<PathBuf> {
     Ok(joined)
 }
 
+#[cfg(any(feature = "decode-audio", feature = "rabex"))]
+pub(crate) fn sanitize_file_name(name: &str) -> String {
+    name.replace(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c), "_")
+}
+
+/// Creates an empty temporary file in the directory of `path` with a `suffix`.
+///
+/// The temporary file is removed when it is dropped.
+#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+pub(crate) fn temp_file_for(path: &Path, suffix: &str) -> std::io::Result<tempfile::TempPath> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".tmp-").suffix(suffix);
+    // only the owner can read a temporary file by default, but this one becomes the output
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+
+    Ok(builder.tempfile_in(dir)?.into_temp_path())
+}
+
+/// Moves the temporary file to `path`, and replaces the existing file.
+#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+pub(crate) fn persist(temp_path: tempfile::TempPath, path: &Path) -> std::io::Result<()> {
+    use std::sync::{Mutex, PoisonError};
+
+    // Windows denies access if two threads replace the same file at the same time
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+    temp_path.persist(path).map_err(|e| e.error)
+}
+
 #[cfg(test)]
 static TEST_LOGGER_INIT: std::sync::Once = std::sync::Once::new();
 
@@ -159,5 +198,12 @@ mod tests {
         assert!(safe_join(base, "../x").is_err());
         assert!(safe_join(base, "a/../../x").is_err());
         assert!(safe_join(base, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    #[cfg(any(feature = "decode-audio", feature = "rabex"))]
+    fn test_sanitize_file_name() {
+        assert_eq!(sanitize_file_name("song_bgm"), "song_bgm");
+        assert_eq!(sanitize_file_name("../..\\C:x\0"), ".._.._C_x_");
     }
 }

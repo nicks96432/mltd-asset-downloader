@@ -2,21 +2,26 @@
 
 use std::borrow::Cow;
 use std::fmt::{Display, Formatter};
-use std::io::{self, Cursor};
-use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::LazyLock;
 
-use futures_util::TryStreamExt;
-use reqwest::header::HeaderMap;
-use tokio::fs::File;
-use tokio::io::{AsyncWriteExt, BufWriter};
-use tokio_util::compat::FuturesAsyncReadCompatExt;
+#[cfg(feature = "download")]
+use {
+    crate::error::Result,
+    crate::net::{Error as NetworkError, MatsuriApiClient},
+    crate::util::{Progress, ProgressReadAdapter},
+    futures_util::TryStreamExt,
+    reqwest::header::HeaderMap,
+    std::io::{self, Cursor},
+    std::path::{Path, PathBuf},
+    std::sync::LazyLock,
+    tokio::fs::File,
+    tokio::io::{AsyncWriteExt, BufWriter},
+    tokio_util::compat::FuturesAsyncReadCompatExt,
+};
 
 use crate::Error;
-use crate::error::{Repr, Result};
-use crate::net::{AssetVersion, Error as NetworkError, MatsuriApiClient};
-use crate::util::{Progress, ProgressReadAdapter};
+use crate::error::Repr;
+use crate::net::AssetVersion;
 
 /// Base URL of MLTD asset server.
 pub const ASSET_URL_BASE: &str = "https://td-assets.bn765.com";
@@ -37,6 +42,7 @@ pub struct AssetInfo {
     pub version: AssetVersion,
 }
 
+#[cfg(feature = "download")]
 impl AssetInfo {
     /// Gets the [`AssetInfo`] of the specified `platform` from matsurihi.me.
     ///
@@ -87,6 +93,7 @@ pub struct Asset<'data> {
     pub info: AssetInfo,
 }
 
+#[cfg(feature = "download")]
 impl Asset<'_> {
     /// Send download request to MLTD asset server and returns the response.
     ///

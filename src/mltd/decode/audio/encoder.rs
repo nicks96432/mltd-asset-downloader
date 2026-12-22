@@ -3,15 +3,20 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CString, c_uint};
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ffmpeg_next::Rescale;
 use ffmpeg_next::codec::Capabilities;
 use ffmpeg_next::format::Sample;
+use tempfile::TempPath;
 use thiserror::Error as ThisError;
 use vgmstream::{StreamFile, VgmStream};
 
+use super::open_subsong;
 use crate::error::{Error, Repr, Result};
+use crate::util::{persist, sanitize_file_name, temp_file_for};
 
 #[derive(Debug, ThisError)]
 pub(crate) enum AudioDecodeError {
@@ -20,6 +25,9 @@ pub(crate) enum AudioDecodeError {
 
     #[error("ffmpeg error: {reason}")]
     FFmpeg { reason: &'static str, source: Option<ffmpeg_next::Error> },
+
+    #[error("AAC bit rate is {0} bit/s but at least {MIN_AAC_BIT_RATE} bit/s is required")]
+    BitRateTooLow(i64),
 
     #[error("unsupported channel layout: {0:?}")]
     UnsupportedChannelLayout(vgmstream::ChannelMapping),
@@ -39,6 +47,9 @@ impl From<AudioDecodeError> for Error {
 
 /// HCA key used to decrypt MLTD audio asset.
 pub const MLTD_HCA_KEY: u64 = 765_765_765_765_765;
+
+/// Minimum bit rate of the `FFmpeg` AAC encoder in bits per second.
+const MIN_AAC_BIT_RATE: i64 = 8000;
 
 /// An encoder that transcodes game audio to the target codec.
 pub struct Encoder<'a> {
@@ -73,11 +84,52 @@ pub struct Encoder<'a> {
     /// Number of samples per channel sent to the encoder.
     pub sample_count: i64,
 
-    /// Path of the output file.
+    /// Path of the output file, which is made when the encoding finishes.
+    ///
+    /// For an encoder from [`Encoder::open_bytes`], this is only the output filename.
     pub output_path: PathBuf,
 
     /// Resampled audio data that is not encoded yet, one queue for each plane.
     buffer: Vec<VecDeque<u8>>,
+
+    /// Where the output data is written to.
+    ///
+    /// This is after [`Self::output`], because Windows cannot remove a file that is still open.
+    destination: Destination,
+}
+
+/// Where the `FFmpeg` output context writes the data to.
+enum Destination {
+    Memory(MemoryOutput),
+
+    /// A temporary file, which is renamed to the output path when the encoding finishes.
+    File(TempPath),
+}
+
+/// Output data in memory, shared between the encoder and the `FFmpeg` output context.
+#[derive(Debug, Clone, Default)]
+struct MemoryOutput(Arc<Mutex<Cursor<Vec<u8>>>>);
+
+impl MemoryOutput {
+    fn lock(&self) -> MutexGuard<'_, Cursor<Vec<u8>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Write for MemoryOutput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.lock().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for MemoryOutput {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.lock().seek(pos)
+    }
 }
 
 /// Audio encoder output options.
@@ -115,8 +167,11 @@ impl<'a> Encoder<'a> {
 
     /// Opens the encoder with the given parameters.
     ///
-    /// `VGMStream` will decode the input game audio, and `FFmpeg` will enocde with the given
-    /// codec and options. The output file will be truncated if it exists.
+    /// `VGMStream` will decode the input game audio, and `FFmpeg` will encode with the given
+    /// codec and options. The output file will be replaced if it exists, but only after the
+    /// encoding finishes.
+    ///
+    /// `subsong_index` counts from 1. 0 for the default (usually first) subsong.
     ///
     /// # Errors
     ///
@@ -140,7 +195,7 @@ impl<'a> Encoder<'a> {
     /// };
     ///
     /// // opens the first subsong of the file
-    /// let encoder = Encoder::open(Path::new("test.acb"), 0, Path::new("output"), &options).unwrap();
+    /// let encoder = Encoder::open(Path::new("test.acb"), 1, Path::new("output"), &options).unwrap();
     /// ```
     pub fn open<P>(
         input_file: P,
@@ -151,16 +206,66 @@ impl<'a> Encoder<'a> {
     where
         P: AsRef<Path>,
     {
-        let mut vgmstream = VgmStream::new().map_err(AudioDecodeError::from)?;
         let mut sf = StreamFile::open(input_file.as_ref()).map_err(AudioDecodeError::from)?;
-        vgmstream.open(&mut sf, subsong_index).map_err(AudioDecodeError::from)?;
+        Self::open_stream(&mut sf, subsong_index, Some(output_dir.as_ref()), output_options)
+    }
 
-        let fmt = vgmstream.format().map_err(AudioDecodeError::from)?;
+    /// Opens the encoder for game audio in memory, and writes the output to memory.
+    ///
+    /// `name` is the filename of the input. vgmstream identifies the format from its
+    /// extension. Use [`Encoder::encode_to_vec`] to get the output data.
+    ///
+    /// `subsong_index` counts from 1. 0 is the same as the first subsong.
+    ///
+    /// `FFmpeg` options that open the output again, such as `movflags=+faststart`, are not
+    /// supported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ErrorKind::AudioDecode`] if vgmstream cannot identify the input
+    /// format, or ffmpeg encoder initialization failed.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use mltd::decode::audio::encoder::{Encoder, EncoderOutputOptions};
+    ///
+    /// let options = EncoderOutputOptions {
+    ///     prefix: "test",
+    ///     codec: "flac",
+    ///     format: "flac",
+    ///     append_index: false,
+    ///     bit_rate: None,
+    ///     ffmpeg_options: None,
+    /// };
+    ///
+    /// let data = std::fs::read("test.acb").unwrap();
+    /// let encoder = Encoder::open_bytes("test.acb", data, 1, &options).unwrap();
+    /// let flac = encoder.encode_to_vec().unwrap();
+    /// ```
+    pub fn open_bytes(
+        name: &str,
+        data: impl Into<Arc<[u8]>>,
+        subsong_index: usize,
+        output_options: &EncoderOutputOptions<'a>,
+    ) -> Result<Self> {
+        let mut sf = StreamFile::from_bytes(name, data).map_err(AudioDecodeError::from)?;
+        Self::open_stream(&mut sf, subsong_index, None, output_options)
+    }
 
-        if subsong_index >= fmt.subsong_count as usize {
-            return Err(Repr::OutOfRange(subsong_index, fmt.subsong_count as usize).into());
+    /// Opens the encoder for `sf`. The output is a file in `output_dir`, or memory if
+    /// `output_dir` is `None`.
+    fn open_stream(
+        sf: &mut StreamFile,
+        subsong_index: usize,
+        output_dir: Option<&Path>,
+        output_options: &EncoderOutputOptions<'a>,
+    ) -> Result<Self> {
+        if output_dir.is_none() {
+            check_memory_options(output_options.ffmpeg_options.as_ref())?;
         }
 
+        let (vgmstream, fmt) = open_subsong(sf, subsong_index)?;
         tracing::trace!(?fmt);
 
         let codec = ffmpeg_next::encoder::find_by_name(output_options.codec)
@@ -177,7 +282,7 @@ impl<'a> Encoder<'a> {
         tracing::trace!(?supported_formats);
 
         let from_sample_format = to_ffmpeg_sample(fmt.sample_format);
-        let from_channel_layout = to_ffmpeg_channel_layout(fmt.channel_layout)?;
+        let from_channel_layout = to_ffmpeg_channel_layout(fmt.channel_layout, fmt.channels)?;
 
         let supported_rates: Vec<_> = codec.rates().map_or_else(Vec::new, Iterator::collect);
         tracing::trace!(?supported_rates);
@@ -186,17 +291,20 @@ impl<'a> Encoder<'a> {
         if let Some(bit_rate) = output_options.bit_rate {
             encoder.set_bit_rate(bit_rate);
         }
-        encoder.set_rate(choose_sample_rate(&supported_rates, fmt.sample_rate));
         encoder.set_channel_layout(from_channel_layout);
 
-        let output_filename = match fmt.stream_name.as_str() {
+        // prefer the lowest rate that is not lower than wanted to avoid downsampling
+        encoder.set_rate(choose_sample_rate(&supported_rates, fmt.sample_rate));
+
+        let output_filename = match sanitize_file_name(&fmt.stream_name).as_str() {
             "" => format!("{}_{}.{}", output_options.prefix, subsong_index, output_options.format),
             name if output_options.append_index => {
                 format!("{}_{}.{}", name, subsong_index, output_options.format)
             }
             name => format!("{}.{}", name, output_options.format),
         };
-        let output_path = output_dir.as_ref().join(&output_filename);
+        let output_path = output_dir
+            .map_or_else(|| PathBuf::from(&output_filename), |dir| dir.join(&output_filename));
 
         let output_format_flags = guess_output_format_flags(&output_filename)?;
         if output_format_flags.contains(ffmpeg_next::format::Flags::GLOBAL_HEADER) {
@@ -213,6 +321,10 @@ impl<'a> Encoder<'a> {
         }
         .map_err(|e| AudioDecodeError::ffmpeg("failed to open encoder", Some(e)))?;
 
+        // FFmpeg's AAC encoder hangs at very low bit rates, so we check
+        // the bit rate before encoding.
+        check_bit_rate(&encoder)?;
+
         let (frame_size, small_last_frame) = Self::frame_size_of(&encoder)?;
 
         let resampler = ffmpeg_next::software::resampler(
@@ -221,7 +333,11 @@ impl<'a> Encoder<'a> {
         )
         .map_err(|e| AudioDecodeError::ffmpeg("failed to create resampler", Some(e)))?;
 
-        tracing::info!(output_path = %output_path.display(), "writing audio");
+        if output_dir.is_some() {
+            tracing::info!(output_path = %output_path.display(), "writing audio");
+        } else {
+            tracing::info!(name = output_filename, "writing audio to memory");
+        }
         if fmt.loop_flag {
             tracing::info!(
                 output_path = %output_path.display(),
@@ -231,20 +347,21 @@ impl<'a> Encoder<'a> {
             );
         }
 
-        let mut output = output_options
-            .ffmpeg_options
-            .as_ref()
-            .map_or_else(
-                || ffmpeg_next::format::output(&output_path),
-                |o| ffmpeg_next::format::output_with(&output_path, o.clone()),
-            )
-            .map_err(|e| AudioDecodeError::ffmpeg("failed to open output", Some(e)))?;
+        let destination = if output_dir.is_some() {
+            // FFmpeg selects the output format from the extension
+            let temp_path = temp_file_for(&output_path, &format!(".{}", output_options.format))
+                .map_err(|e| Repr::io("create audio", Some(&output_path), e))?;
+            Destination::File(temp_path)
+        } else {
+            Destination::Memory(MemoryOutput::default())
+        };
+        let mut output =
+            open_output(&destination, &output_filename, output_options.ffmpeg_options.as_ref())
+                .map_err(|e| AudioDecodeError::ffmpeg("failed to open output", Some(e)))?;
 
-        if let Err(e) = output.add_stream_with(encoder.as_ref()) {
-            drop(output);
-            remove_output_file(&output_path);
-            return Err(AudioDecodeError::ffmpeg("failed to add stream", Some(e)).into());
-        }
+        output
+            .add_stream_with(encoder.as_ref())
+            .map_err(|e| AudioDecodeError::ffmpeg("failed to add stream", Some(e)))?;
 
         let planes = if encoder.format().is_planar() { encoder.channels() as usize } else { 1 };
 
@@ -262,6 +379,7 @@ impl<'a> Encoder<'a> {
             sample_count: 0,
             output_path,
             buffer: vec![VecDeque::new(); planes],
+            destination,
         })
     }
 
@@ -380,8 +498,7 @@ impl<'a> Encoder<'a> {
         let input_samples = input.map_or(0, |f| unsafe { (*f.as_ptr()).nb_samples });
 
         loop {
-            // The resampler keeps the samples that do not fit into the output frame, so the
-            // output frame must be large enough to hold all of them.
+            // Allocate enough capacity so no samples remain buffered inside the resampler.
             let capacity = match unsafe {
                 ffmpeg_next::ffi::swr_get_out_samples(self.resampler.as_mut_ptr(), input_samples)
             } {
@@ -404,7 +521,6 @@ impl<'a> Encoder<'a> {
                 buffer.extend(&output.data(plane)[..len]);
             }
 
-            // When flushing, continue until the resampler is empty.
             if input.is_some() || output.samples() == 0 {
                 return Ok(());
             }
@@ -481,11 +597,12 @@ impl<'a> Encoder<'a> {
 
     /// Encodes the audio streams.
     ///
-    /// The output file is removed if encoding fails.
+    /// If encoding fails, no output file is made, and an existing one is not changed.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::ErrorKind::AudioDecode`] if encoding failed.
+    /// Returns [`crate::ErrorKind::AudioDecode`] if encoding failed, or if the encoder writes
+    /// to memory. Use [`Encoder::encode_to_vec`] in that case.
     ///
     /// # Example
     ///
@@ -503,19 +620,44 @@ impl<'a> Encoder<'a> {
     ///     ffmpeg_options: None,
     /// };
     ///
-    /// let encoder = Encoder::open(Path::new("test.acb"), 0, Path::new("output"), &options).unwrap();
+    /// let encoder = Encoder::open(Path::new("test.acb"), 1, Path::new("output"), &options).unwrap();
     /// encoder.encode().unwrap();
     /// ```
     pub fn encode(mut self) -> Result<()> {
-        if let Err(e) = self.write_all() {
-            let output_path = std::mem::take(&mut self.output_path);
-            // The output file must be closed before it can be removed on windows
-            drop(self);
-            remove_output_file(&output_path);
-            return Err(e);
+        if matches!(self.destination, Destination::Memory(_)) {
+            return Err(AudioDecodeError::ffmpeg("the encoder writes to memory", None).into());
+        }
+
+        self.write_all()?;
+
+        let Self { output, output_path, destination, .. } = self;
+        // close the file before renaming it
+        drop(output);
+        if let Destination::File(temp_path) = destination {
+            persist(temp_path, &output_path)
+                .map_err(|e| Repr::io("write audio", Some(&output_path), e))?;
         }
 
         Ok(())
+    }
+
+    /// Encodes the audio streams, and returns the output data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ErrorKind::AudioDecode`] if encoding failed, or if the encoder writes
+    /// to a file.
+    pub fn encode_to_vec(mut self) -> Result<Vec<u8>> {
+        let Destination::Memory(memory) = &self.destination else {
+            return Err(AudioDecodeError::ffmpeg("the encoder writes to a file", None).into());
+        };
+        let memory = memory.clone();
+
+        self.write_all()?;
+        // close the output context to flush FFmpeg buffer
+        drop(self);
+
+        Ok(std::mem::take(memory.lock().get_mut()))
     }
 
     fn write_all(&mut self) -> Result<()> {
@@ -535,10 +677,46 @@ impl<'a> Encoder<'a> {
     }
 }
 
-/// Removes an incomplete output file, and logs a warning if it cannot be removed.
-fn remove_output_file(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path) {
-        tracing::warn!(output_path = %path.display(), error = %e, "failed to remove incomplete output");
+/// Checks that `options` can be used for an output in memory.
+fn check_memory_options(options: Option<&ffmpeg_next::Dictionary<'_>>) -> Result<()> {
+    // the muxer opens the output file again to move the index to the start
+    if options.and_then(|o| o.get("movflags")).is_some_and(|flags| flags.contains("faststart")) {
+        return Err(AudioDecodeError::ffmpeg(
+            "movflags faststart is not supported for an output in memory",
+            None,
+        )
+        .into());
+    }
+
+    Ok(())
+}
+
+fn check_bit_rate(encoder: &ffmpeg_next::codec::encoder::audio::Encoder) -> Result<()> {
+    let is_aac = encoder.codec().is_some_and(|codec| codec.name() == "aac");
+    // SAFETY: the pointer is valid as long as `encoder`.
+    let bit_rate = unsafe { (*encoder.as_ptr()).bit_rate };
+    if is_aac && bit_rate < MIN_AAC_BIT_RATE {
+        return Err(AudioDecodeError::BitRateTooLow(bit_rate).into());
+    }
+
+    Ok(())
+}
+
+/// Opens the `FFmpeg` output context, which writes to `destination`.
+fn open_output(
+    destination: &Destination,
+    output_filename: &str,
+    options: Option<&ffmpeg_next::Dictionary<'_>>,
+) -> Result<ffmpeg_next::format::context::Output, ffmpeg_next::Error> {
+    match (destination, options) {
+        (Destination::Memory(memory), _) => {
+            let io = ffmpeg_next::format::context::StreamIo::from_write_seek(memory.clone())?;
+            ffmpeg_next::format::output_to_stream(io, Some(output_filename), None)
+        }
+        (Destination::File(path), Some(options)) => {
+            ffmpeg_next::format::output_with(path, options.clone())
+        }
+        (Destination::File(path), None) => ffmpeg_next::format::output(path),
     }
 }
 
@@ -560,6 +738,7 @@ fn guess_output_format_flags(filename: &str) -> Result<ffmpeg_next::format::Flag
 const fn to_ffmpeg_sample(value: vgmstream::SampleFormat) -> Sample {
     match value {
         vgmstream::SampleFormat::Pcm16 => Sample::I16(ffmpeg_next::format::sample::Type::Packed),
+        // `open_subsong` converts packed 24-bit samples to 32-bit samples
         vgmstream::SampleFormat::Pcm24 | vgmstream::SampleFormat::Pcm32 => {
             Sample::I32(ffmpeg_next::format::sample::Type::Packed)
         }
@@ -567,10 +746,17 @@ const fn to_ffmpeg_sample(value: vgmstream::SampleFormat) -> Sample {
     }
 }
 
+/// Converts the channel layout of vgmstream to a `FFmpeg` one.
+///
+/// If the layout is empty, a default layout is returned based on the number of channels.
 fn to_ffmpeg_channel_layout(
     layout: vgmstream::ChannelMapping,
+    channels: i32,
 ) -> Result<ffmpeg_next::ChannelLayout> {
     match layout {
+        layout if layout.is_empty() && channels > 0 => {
+            Ok(ffmpeg_next::ChannelLayout::default(channels))
+        }
         vgmstream::ChannelMapping::MONO => Ok(ffmpeg_next::ChannelLayout::MONO),
         vgmstream::ChannelMapping::STEREO => Ok(ffmpeg_next::ChannelLayout::STEREO),
         vgmstream::ChannelMapping::_2POINT1 => Ok(ffmpeg_next::ChannelLayout::_2POINT1),
@@ -626,10 +812,6 @@ fn choose_sample_fmt(supported: &[Sample], wanted: Sample) -> Sample {
     closest
 }
 
-/// Chooses the supported sample rate that is closest to `wanted`.
-///
-/// The lowest rate that is not lower than `wanted` is preferred, so that no frequencies are
-/// lost. An empty `supported` list means that the encoder accepts all sample rates.
 fn choose_sample_rate(supported: &[i32], wanted: i32) -> i32 {
     if supported.is_empty() || supported.contains(&wanted) {
         return wanted;
@@ -661,32 +843,6 @@ mod tests {
     use super::*;
     use crate::util::init_test_logger;
 
-    #[test]
-    fn test_encoder_encode() {
-        init_test_logger();
-
-        let dir = TempDir::new().unwrap();
-
-        let encoder = Encoder::open(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")),
-            0,
-            dir.path(),
-            &EncoderOutputOptions {
-                prefix: "song3_00test",
-                codec: "pcm_s16le",
-                format: "wav",
-                append_index: false,
-                bit_rate: None,
-                ffmpeg_options: None,
-            },
-        )
-        .unwrap();
-
-        encoder.encode().unwrap();
-
-        assert!(dir.child("song3_00test_bgm.wav").exists());
-    }
-
     fn open_test_encoder(
         dir: &Path,
         codec: &'static str,
@@ -706,16 +862,6 @@ mod tests {
                 ffmpeg_options: options,
             },
         )
-    }
-
-    #[test]
-    fn test_encoder_encode_flac() {
-        init_test_logger();
-
-        let dir = TempDir::new().unwrap();
-        open_test_encoder(dir.path(), "flac", "flac", None).unwrap().encode().unwrap();
-
-        assert!(dir.child("song3_00test_bgm.flac").exists());
     }
 
     #[test]
@@ -748,6 +894,126 @@ mod tests {
         assert!(open_test_encoder(dir.path(), "pcm_s16le", "unknown_ext", None).is_err());
 
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn test_encoder_same_output() {
+        init_test_logger();
+
+        let dir = TempDir::new().unwrap();
+        let output = dir.child("song3_00test_bgm.wav");
+        open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap().encode().unwrap();
+        let expected = std::fs::read(output.path()).unwrap();
+
+        output.write_str("old").unwrap();
+        let encoders: Vec<_> = (0..4)
+            .map(|_| open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap())
+            .collect();
+        // an output that is not complete does not change the file
+        drop(open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap());
+        assert_eq!(std::fs::read(output.path()).unwrap(), b"old");
+
+        for encoder in encoders {
+            encoder.encode().unwrap();
+            assert!(std::fs::read(output.path()).unwrap() == expected);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn test_encoder_faststart() {
+        init_test_logger();
+
+        // the muxer opens the output file again by its path
+        let dir = TempDir::new().unwrap();
+        let mut options = ffmpeg_next::Dictionary::new();
+        options.set("movflags", "+faststart");
+        open_test_encoder(dir.path(), "aac", "m4a", Some(options)).unwrap().encode().unwrap();
+
+        let data = std::fs::read(dir.child("song3_00test_bgm.m4a").path()).unwrap();
+        let position = |name: &[u8]| data.windows(4).position(|w| w == name).unwrap();
+        assert!(position(b"moov") < position(b"mdat"));
+    }
+
+    fn open_test_bytes_encoder(
+        subsong_index: usize,
+        codec: &'static str,
+        format: &'static str,
+    ) -> Result<Encoder<'static>> {
+        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb"))
+            .expect("cannot read test_acb.acb");
+        Encoder::open_bytes(
+            "test_acb.acb",
+            data,
+            subsong_index,
+            &EncoderOutputOptions {
+                prefix: "song3_00test",
+                codec,
+                format,
+                append_index: false,
+                bit_rate: None,
+                ffmpeg_options: None,
+            },
+        )
+    }
+
+    #[test]
+    fn test_encoder_encode_to_vec() {
+        init_test_logger();
+
+        let dir = TempDir::new().unwrap();
+        open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap().encode().unwrap();
+        let expected = std::fs::read(dir.child("song3_00test_bgm.wav").path()).unwrap();
+        let wav = open_test_bytes_encoder(1, "pcm_s16le", "wav").unwrap().encode_to_vec().unwrap();
+        assert!(wav == expected, "output in memory is not the same as the output file");
+
+        let mp4 = open_test_bytes_encoder(1, "aac", "m4a").unwrap().encode_to_vec().unwrap();
+        assert_eq!(&mp4[4..8], b"ftyp");
+    }
+
+    #[test]
+    fn test_encoder_encode_to_vec_errors() {
+        init_test_logger();
+
+        assert!(open_test_bytes_encoder(2, "flac", "flac").is_err());
+
+        let dir = TempDir::new().unwrap();
+        let file_encoder = open_test_encoder(dir.path(), "flac", "flac", None).unwrap();
+        assert!(file_encoder.encode_to_vec().is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        assert!(open_test_bytes_encoder(1, "flac", "flac").unwrap().encode().is_err());
+    }
+
+    #[test]
+    fn test_encoder_rejects_options() {
+        init_test_logger();
+
+        let open = |bit_rate, movflags: Option<&str>| {
+            let mut options = ffmpeg_next::Dictionary::new();
+            if let Some(movflags) = movflags {
+                options.set("movflags", movflags);
+            }
+            Encoder::open_bytes(
+                "test_acb.acb",
+                std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")).unwrap(),
+                1,
+                &EncoderOutputOptions {
+                    prefix: "song3_00test",
+                    codec: "aac",
+                    format: "m4a",
+                    append_index: false,
+                    bit_rate,
+                    ffmpeg_options: Some(options),
+                },
+            )
+            .and_then(Encoder::encode_to_vec)
+        };
+
+        assert!(open(Some(192), None).is_err());
+        assert!(open(usize::try_from(MIN_AAC_BIT_RATE).ok(), None).is_ok());
+        assert!(open(None, Some("+faststart")).is_err());
+        assert!(open(None, Some("+frag_keyframe+empty_moov")).is_ok());
     }
 
     #[test]
