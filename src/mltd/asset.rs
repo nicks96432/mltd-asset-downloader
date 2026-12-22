@@ -12,14 +12,11 @@ use {
     futures_util::TryStreamExt,
     reqwest::header::HeaderMap,
     std::io::{self, Cursor},
-    std::sync::LazyLock,
-    tokio_util::compat::FuturesAsyncReadCompatExt,
-};
-#[cfg(all(feature = "download", not(target_family = "wasm")))]
-use {
     std::path::{Path, PathBuf},
+    std::sync::LazyLock,
     tokio::fs::File,
     tokio::io::{AsyncWriteExt, BufWriter},
+    tokio_util::compat::FuturesAsyncReadCompatExt,
 };
 
 use crate::Error;
@@ -218,7 +215,6 @@ impl Asset<'_> {
     ///     Asset::download_to_file(&asset_info, Some(Path::new("asset.unity3d")), None).await.unwrap();
     /// });
     /// ```
-    #[cfg(not(target_family = "wasm"))]
     pub async fn download_to_file(
         asset_info: &AssetInfo,
         output: Option<&Path>,
