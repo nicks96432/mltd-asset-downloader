@@ -24,6 +24,7 @@ cli = [
   "dep:glob",
   "dep:human_bytes",
   "dep:indicatif",
+  "dep:rayon",
   "dep:tracing-subscriber",
   "download",
 ]

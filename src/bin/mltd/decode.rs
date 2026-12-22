@@ -8,6 +8,7 @@ use mltd::decode::audio::{AudioOptions, decode as decode_audio};
 #[cfg(feature = "decrypt-text")]
 use mltd::decode::text::decrypt_file;
 use mltd::decode::{AssetKind, asset_kind};
+use rayon::iter::{ParallelBridge, ParallelIterator};
 
 #[cfg(feature = "decode-audio")]
 use crate::audio::AudioArgs;
@@ -139,14 +140,18 @@ pub fn decode_files(args: &DecoderArgs) -> Result<()> {
         #[cfg(feature = "decode-audio")]
         audio: AudioOptions::from(&args.audio),
     };
-    let mut failed = 0_usize;
 
-    for input in glob_files(&args.input_paths) {
-        if let Err(e) = decoder.decode_file(&input) {
-            tracing::warn!(input_path = %input.display(), error = ?e, "failed to decode file");
-            failed += 1;
-        }
-    }
+    let failed = glob_files(&args.input_paths)
+        .par_bridge()
+        .filter(|input| {
+            decoder
+                .decode_file(input)
+                .inspect_err(|e| {
+                    tracing::warn!(input_path = %input.display(), error = ?e, "failed to decode file");
+                })
+                .is_err()
+        })
+        .count();
 
     if failed > 0 {
         return Err(anyhow!("failed to decode {failed} file(s)"));
