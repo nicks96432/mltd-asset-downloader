@@ -126,10 +126,6 @@ tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "fmt", "smallvec", "std"], optional = true }
 vgmstream = { path = "crates/vgmstream", optional = true }
 
-# FFmpeg for wasm is static libraries only
-[target.'cfg(target_family = "wasm")'.dependencies]
-ffmpeg-next = { version = "9.1.0", default-features = false, features = ["static"], optional = true }
-
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["charset", "default-tls", "zstd"], optional = true }
 tokio = { version = "1.55.0", features = ["fs", "macros", "process", "rt-multi-thread"], optional = true }

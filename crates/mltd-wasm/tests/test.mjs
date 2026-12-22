@@ -8,12 +8,18 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const [pkgDir, assets] = process.argv.slice(2).map((p) => path.resolve(p));
-const { text, manifest, unity, audio } = await import(pathToFileURL(path.join(pkgDir, "mltd_wasm.js")).href);
+const { text, manifest, unity, audio } = await import(
+	pathToFileURL(path.join(pkgDir, "mltd_wasm.js")).href
+);
 const read = (name) => fs.readFileSync(path.join(assets, name));
 
 // a WIT result error is thrown as an Error whose payload is the error string
 const throwsPayload = (f, pattern) =>
-	assert.throws(f, (e) => typeof e.payload === "string" && (!pattern || pattern.test(e.payload)));
+	assert.throws(
+		f,
+		(e) =>
+			typeof e.payload === "string" && (!pattern || pattern.test(e.payload)),
+	);
 
 // width and height in the IHDR chunk of a PNG file
 const pngSize = (png) => [png.readUInt32BE(16), png.readUInt32BE(20)];
@@ -36,16 +42,33 @@ const tests = {
 		assert.ok(a.len() > 0n);
 		const entries = a.entries();
 		assert.equal(BigInt(entries.length), a.len());
-		assert.equal(entries.reduce((sum, e) => sum + e.size, 0n), a.assetSize());
+		assert.equal(
+			entries.reduce((sum, e) => sum + e.size, 0n),
+			a.assetSize(),
+		);
 
 		const diff = b.diff(a);
-		assert.deepEqual([diff.added.length, diff.updated.length, diff.removed.length], [8, 6, 0]);
+		assert.deepEqual(
+			[diff.added.length, diff.updated.length, diff.removed.length],
+			[8, 6, 0],
+		);
 
 		const back = a.diff(b);
-		assert.deepEqual(diff.added.map((e) => e.name), back.removed.map((e) => e.name));
-		assert.deepEqual(diff.removed.map((e) => e.name), back.added.map((e) => e.name));
+		assert.deepEqual(
+			diff.added.map((e) => e.name),
+			back.removed.map((e) => e.name),
+		);
+		assert.deepEqual(
+			diff.removed.map((e) => e.name),
+			back.added.map((e) => e.name),
+		);
 		assert.equal(diff.updated.length, back.updated.length);
-		assert.equal(a.diff(a).added.length + a.diff(a).updated.length + a.diff(a).removed.length, 0);
+		assert.equal(
+			a.diff(a).added.length +
+				a.diff(a).updated.length +
+				a.diff(a).removed.length,
+			0,
+		);
 	},
 	"manifest throws on bad data": () => {
 		throwsPayload(() => manifest.Manifest.parse(new Uint8Array([1, 2, 3])));
@@ -57,13 +80,21 @@ const tests = {
 		const asset = objects.find((o) => o.class === "TextAsset");
 		assert.equal(asset.name, "card_blst_014mir0034_zh.gtx");
 		assert.equal(asset.pathId, 0x7aa6cd6cf23830a9n);
-		assert.deepEqual(Buffer.from(bundle.text(asset.index)), read("test_text.gtx"));
+		assert.deepEqual(
+			Buffer.from(bundle.text(asset.index)),
+			read("test_text.gtx"),
+		);
 	},
 	"bundle reads a Texture2D as PNG": () => {
 		const bundle = unity.Bundle.load(read("test_image.unity3d"));
-		const texture = bundle.objects().find((o) => o.name === "014mir0011_0" && o.class === "Texture2D");
+		const texture = bundle
+			.objects()
+			.find((o) => o.name === "014mir0011_0" && o.class === "Texture2D");
 		const png = Buffer.from(bundle.texturePng(texture.index));
-		assert.deepEqual(png.subarray(0, 8), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+		assert.deepEqual(
+			png.subarray(0, 8),
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		);
 		assert.deepEqual(pngSize(png), pngSize(read("test_image.png")));
 	},
 	"bundle throws on bad data and bad index": () => {
@@ -74,7 +105,13 @@ const tests = {
 	},
 	"audio lists the streams": () => {
 		assert.deepEqual(audio.streams("test_acb.acb", read("test_acb.acb")), [
-			{ subsong: 1, name: "song3_00test_bgm", channels: 2, sampleRate: 44100, samples: 882000n },
+			{
+				subsong: 1,
+				name: "song3_00test_bgm",
+				channels: 2,
+				sampleRate: 44100,
+				samples: 882000n,
+			},
 		]);
 	},
 	"audio decodes like the native build": () => {
@@ -86,32 +123,19 @@ const tests = {
 		// test_acb.wav is the pcm_s16le output of the native build
 		const wav = read("test_acb.wav");
 		const data = wav.indexOf("data") + 8;
-		const s16 = new Int16Array(wav.buffer.slice(wav.byteOffset + data, wav.byteOffset + wav.length));
+		const s16 = new Int16Array(
+			wav.buffer.slice(wav.byteOffset + data, wav.byteOffset + wav.length),
+		);
 		assert.equal(s16.length, pcm.samples.length);
 		let maxDiff = 0;
 		for (let i = 0; i < s16.length; i++) {
-			const v = Math.max(-32768, Math.min(32767, Math.round(pcm.samples[i] * 32767)));
+			const v = Math.max(
+				-32768,
+				Math.min(32767, Math.round(pcm.samples[i] * 32767)),
+			);
 			maxDiff = Math.max(maxDiff, Math.abs(v - s16[i]));
 		}
 		assert.ok(maxDiff <= 1, `max difference ${maxDiff}`);
-	},
-	"audio encodes wav like the native build": () => {
-		const wav = Buffer.from(
-			audio.encode("test_acb.acb", read("test_acb.acb"), 1, { codec: "pcm_s16le", format: "wav" }),
-		);
-		const expected = read("test_acb.wav");
-		const data = (b) => b.subarray(b.indexOf("data") + 8);
-		assert.equal(wav.subarray(0, 4).toString(), "RIFF");
-		assert.ok(data(wav).equals(data(expected)), "PCM data is not the same");
-	},
-	"audio encodes flac and m4a": () => {
-		const acb = read("test_acb.acb");
-		const flac = Buffer.from(audio.encode("test_acb.acb", acb, 1, { codec: "flac", format: "flac" }));
-		assert.equal(flac.subarray(0, 4).toString(), "fLaC");
-		const m4a = Buffer.from(
-			audio.encode("test_acb.acb", acb, 1, { codec: "aac", format: "m4a", bitRate: 192000n }),
-		);
-		assert.equal(m4a.subarray(4, 8).toString(), "ftyp");
 	},
 	"audio reads 24-bit PCM": () => {
 		const samples = [0x123456, -0x123456, 0x7fffff, -0x7fffff];
@@ -135,24 +159,21 @@ const tests = {
 		assert.equal(info.samples, 1000n);
 		const pcm = audio.decode("a.wav", wav, 1);
 		assert.equal(pcm.samples.length, 1000);
-		samples.forEach((s, i) => assert.ok(Math.abs(pcm.samples[i] - s / 0x7fffff) < 1e-6));
-		const out = Buffer.from(audio.encode("a.wav", wav, 1, { codec: "flac", format: "flac" }));
-		assert.equal(out.subarray(0, 4).toString(), "fLaC");
+		samples.forEach((s, i) => {
+			assert.ok(Math.abs(pcm.samples[i] - s / 0x7fffff) < 1e-6);
+		});
 
 		throwsPayload(() => audio.decode("a.wav", wav, 2), /out of range/);
 	},
-	"audio throws on bad arguments": () => {
-		const acb = read("test_acb.acb");
-		throwsPayload(() => audio.streams("a\0.acb", acb), /NUL byte/);
-		const options = { codec: "aac", format: "m4a", bitRate: 192n };
-		throwsPayload(() => audio.encode("test_acb.acb", acb, 1, options), /bit rate/);
+	"audio throws on a bad name": () => {
+		throwsPayload(
+			() => audio.streams("a\0.acb", read("test_acb.acb")),
+			/NUL byte/,
+		);
 	},
 	"audio throws on bad data and bad subsong": () => {
 		throwsPayload(() => audio.streams("bad.acb", new Uint8Array(64)));
 		throwsPayload(() => audio.decode("test_acb.acb", read("test_acb.acb"), 2));
-		const options = { codec: "flac", format: "flac" };
-		throwsPayload(() => audio.encode("test_acb.acb", read("test_acb.acb"), 2, options));
-		throwsPayload(() => audio.encode("test_acb.acb", read("test_acb.acb"), 1, { codec: "mp3", format: "mp3" }));
 	},
 };
 

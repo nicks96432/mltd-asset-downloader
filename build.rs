@@ -27,12 +27,5 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("cargo:rustc-env=MLTD_VERSION_LONG={}", long_version);
 
-    // libavutil uses clock(), so we need this
-    if var("CARGO_FEATURE_DECODE_AUDIO").is_ok()
-        && var("CARGO_CFG_TARGET_OS").as_deref() == Ok("wasi")
-    {
-        println!("cargo:rustc-link-lib=static=wasi-emulated-process-clocks");
-    }
-
     Ok(())
 }
