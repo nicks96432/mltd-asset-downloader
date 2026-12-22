@@ -92,7 +92,7 @@ impl manifest::GuestManifest for Manifest {
 /// Shared extractor, so that a [`Bundle`] can borrow it for `'static`.
 static EXTRACTOR: LazyLock<RabexExtractor> = LazyLock::new(RabexExtractor::new);
 
-/// A Unity asset bundle loaded in memory, the `bundle` resource.
+/// A Unity asset bundle loaded in memory.
 pub struct Bundle(RabexBundle<'static>);
 
 impl Bundle {

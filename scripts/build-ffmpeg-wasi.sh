@@ -34,8 +34,7 @@ target=${WASI_TARGET:-wasm32-wasip2}
 version=${FFMPEG_VERSION:-9.1}
 build_dir=${BUILD_DIR:-$root/target/ffmpeg-wasi-build}
 
-# Prints the absolute path of a directory. The build changes the directory, and
-# clang and make for Windows cannot read MSYS paths like /c/dir.
+# Windows clang/make cannot read MSYS paths (/c/dir), so convert via cygpath -m.
 abs_dir() {
     dir=$(cd "$1" && pwd) || return 1
     if command -v cygpath > /dev/null 2>&1; then
@@ -123,8 +122,7 @@ if [ -z "${FFMPEG_SOURCE:-}" ]; then
         curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 10 \
             --connect-timeout 30 --output "$build_dir/ffmpeg.tar.xz" \
             "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz"
-        # rename the directory after tar succeeds, so that an interrupted run
-        # does not leave an incomplete source directory
+        # Extract to a temp dir first so an interrupted run doesn't leave partial source.
         extract_dir=$build_dir/extract
         rm -rf "$extract_dir" "$FFMPEG_SOURCE"
         mkdir "$extract_dir"
@@ -143,7 +141,6 @@ flags="--target=$target --sysroot=$sysroot $resource_flag"
 cflags="$flags -D_WASI_EMULATED_PROCESS_CLOCKS"
 ldflags="$flags -fuse-ld=$wasm_ld"
 
-# encoders and muxers for the output formats of the audio decoder
 encoders=pcm_s16le,flac,aac
 muxers=wav,flac,adts,ipod,mp4
 
@@ -202,6 +199,5 @@ fi
 # hwcontext_*.h that it finds, and its Vulkan stub fails on 32-bit targets.
 find "$prefix/include/libavutil" -name 'hwcontext_*.h' -delete
 
-# libavutil uses clock(), which needs the process clock emulation of wasi-libc.
-# The build script of mltd links this library.
+# Linked by build.rs for clock() emulation.
 cp "$sysroot/lib/$target/libwasi-emulated-process-clocks.a" "$prefix/lib/"

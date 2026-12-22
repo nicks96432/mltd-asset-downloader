@@ -35,7 +35,7 @@ interface manifest {
 
     /// A parsed manifest.
     resource manifest {
-        /// Parses a manifest from its MessagePack data.
+        /// Parses a MessagePack manifest.
         parse: static func(data: list<u8>) -> result<manifest, string>;
 
         /// Number of entries.
@@ -44,7 +44,7 @@ interface manifest {
         /// Total size of all assets in bytes.
         asset-size: func() -> u64;
 
-        /// All entries, in the order of the manifest.
+        /// All entries, in manifest order.
         entries: func() -> list<entry>;
 
         /// Computes the difference from `other` to this manifest.
@@ -58,12 +58,12 @@ interface unity {
     record object {
         /// Index to pass to the methods of `bundle`.
         index: u32,
-        /// Path ID, which is unique in a serialized file.
+        /// Path ID, unique within a serialized file.
         path-id: s64,
-        /// Unity class name, for example `TextAsset` or `Texture2D`.
+        /// Unity class name, e.g. `TextAsset` or `Texture2D`.
         class: string,
         name: string,
-        /// Path of the object before it was put in the bundle.
+        /// Original asset path before bundling.
         orig-path: option<string>,
     }
 
@@ -94,13 +94,13 @@ interface unity {
 interface audio {
     /// A stream (subsong) of an audio file.
     record stream-info {
-        /// Subsong index, from 1.
+        /// Subsong index, counting from 1.
         subsong: u32,
-        /// Stream name, which can be empty.
+        /// Stream name, may be empty.
         name: string,
         channels: u32,
         sample-rate: u32,
-        /// Number of samples per channel that `decode` returns.
+        /// Samples per channel returned by `decode`.
         samples: u64,
     }
 
@@ -117,17 +117,16 @@ interface audio {
     /// `name` is the file name. vgmstream detects the format from its extension.
     streams: func(name: string, data: list<u8>) -> result<list<stream-info>, string>;
 
-    /// Decodes a stream. `subsong` is from 1, as in `stream-info`.
+    /// Decodes a stream. `subsong` counts from 1, as in `stream-info`.
     decode: func(name: string, data: list<u8>, subsong: u32) -> result<pcm, string>;
 
     /// Options of the encoded output.
     record encode-options {
         /// FFmpeg encoder name: `pcm_s16le`, `flac` or `aac`.
         codec: string,
-        /// Output format, as a file extension: `wav`, `flac`, `aac` (ADTS), `m4a` or `mp4`.
+        /// Output format as a file extension: `wav`, `flac`, `aac` (ADTS), `m4a` or `mp4`.
         format: string,
-        /// Bit rate in bits per second, or none for the default of the encoder.
-        /// The minimum for `aac` is 8000.
+        /// Bit rate in bits per second, or none for the encoder default (minimum 8000 for `aac`).
         bit-rate: option<u64>,
     }
 

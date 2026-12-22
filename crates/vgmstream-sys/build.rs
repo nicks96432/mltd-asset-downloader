@@ -88,9 +88,6 @@ fn build(vgmstream_path: &Path, target_os: &str, wasi_sysroot: Option<&Path>) {
     println!("cargo:rustc-link-lib={}", lib_name);
 }
 
-/// Gets the WASI sysroot, for example the `wasi-sysroot` of [wasi-sdk].
-///
-/// [wasi-sdk]: https://github.com/WebAssembly/wasi-sdk
 fn wasi_sysroot() -> PathBuf {
     println!("cargo:rerun-if-env-changed=WASI_SYSROOT");
     println!("cargo:rerun-if-env-changed=WASI_SDK_PATH");

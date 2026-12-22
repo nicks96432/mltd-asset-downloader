@@ -41,7 +41,6 @@ const tests = {
 		const diff = b.diff(a);
 		assert.deepEqual([diff.added.length, diff.updated.length, diff.removed.length], [8, 6, 0]);
 
-		// the reverse swaps added and removed
 		const back = a.diff(b);
 		assert.deepEqual(diff.added.map((e) => e.name), back.removed.map((e) => e.name));
 		assert.deepEqual(diff.removed.map((e) => e.name), back.added.map((e) => e.name));
@@ -140,7 +139,6 @@ const tests = {
 		const out = Buffer.from(audio.encode("a.wav", wav, 1, { codec: "flac", format: "flac" }));
 		assert.equal(out.subarray(0, 4).toString(), "fLaC");
 
-		// this format has no subsongs
 		throwsPayload(() => audio.decode("a.wav", wav, 2), /out of range/);
 	},
 	"audio throws on bad arguments": () => {
