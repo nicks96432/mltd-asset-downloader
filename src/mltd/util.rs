@@ -138,6 +138,34 @@ pub(crate) fn sanitize_file_name(name: &str) -> String {
     name.replace(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c), "_")
 }
 
+/// Creates an empty temporary file in the directory of `path` with a `suffix`.
+///
+/// The temporary file is removed when it is dropped.
+#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+pub(crate) fn temp_file_for(path: &Path, suffix: &str) -> std::io::Result<tempfile::TempPath> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".tmp-").suffix(suffix);
+    // only the owner can read a temporary file by default, but this one becomes the output
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+
+    Ok(builder.tempfile_in(dir)?.into_temp_path())
+}
+
+/// Moves the temporary file to `path`, and replaces the existing file.
+#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+pub(crate) fn persist(temp_path: tempfile::TempPath, path: &Path) -> std::io::Result<()> {
+    use std::sync::{Mutex, PoisonError};
+
+    // Windows denies access if two threads replace the same file at the same time
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+    temp_path.persist(path).map_err(|e| e.error)
+}
+
 #[cfg(test)]
 static TEST_LOGGER_INIT: std::sync::Once = std::sync::Once::new();
 

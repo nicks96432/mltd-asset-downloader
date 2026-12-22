@@ -72,11 +72,13 @@ rabex = [
 decode-audio = [
   "dep:ffmpeg-next",
   "dep:rayon",
+  "dep:tempfile",
   "dep:vgmstream",
 ]
 decrypt-text = [
   "dep:aes",
   "dep:cbc",
+  "dep:tempfile",
 ]
 
 [lib]

@@ -9,6 +9,7 @@ use cbc::{Decryptor, Encryptor};
 use thiserror::Error as ThisError;
 
 use crate::error::{Error, Repr, Result};
+use crate::util::{persist, temp_file_for};
 
 #[derive(Debug, ThisError)]
 #[error("AES error: {kind}")]
@@ -127,8 +128,8 @@ pub fn decrypt_text(cipher: &[u8]) -> Result<Vec<u8>> {
 
 /// Decrypts the file `input` and writes the result to `output`.
 ///
-/// `input` and `output` may be the same file, but decrypting a file twice fails or
-/// produces garbage, so callers should keep the encrypted and decrypted files apart.
+/// This function writes to a temp file first, and then renames it to `output`
+/// to avoid leaving a corrupted file if the process is interrupted.
 ///
 /// # Errors
 ///
@@ -153,7 +154,10 @@ pub fn decrypt_file(input: &Path, output: &Path) -> Result<()> {
     let cipher = std::fs::read(input).map_err(|e| Repr::io("read text", Some(input), e))?;
     let plaintext = decrypt_text(&cipher)?;
 
-    std::fs::write(output, plaintext).map_err(|e| Repr::io("write text", Some(output), e))?;
+    let io_error = |e| Repr::io("write text", Some(output), e);
+    let temp_path = temp_file_for(output, ".part").map_err(io_error)?;
+    std::fs::write(&temp_path, plaintext).map_err(io_error)?;
+    persist(temp_path, output).map_err(io_error)?;
 
     Ok(())
 }
@@ -184,5 +188,27 @@ mod tests {
 
         let got = decrypt_text(&cipher).unwrap();
         assert_eq!(expect, got.as_slice());
+    }
+
+    #[test]
+    fn test_decrypt_file_same_output() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let output = dir.path().join("output.gtx");
+        let texts: Vec<_> = (1..=8_u8).map(|i| vec![i; usize::from(i) * 100_000]).collect();
+
+        std::thread::scope(|scope| {
+            for (i, text) in texts.iter().enumerate() {
+                let (input, output) = (dir.path().join(format!("{i}.gtx")), &output);
+                std::fs::write(&input, encrypt_text(text)).unwrap();
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        decrypt_file(&input, output).unwrap();
+                    }
+                });
+            }
+        });
+
+        assert!(texts.contains(&std::fs::read(&output).unwrap()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), texts.len() + 1);
     }
 }
