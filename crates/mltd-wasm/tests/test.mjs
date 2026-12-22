@@ -38,8 +38,10 @@ const tests = {
 		assert.equal(BigInt(entries.length), a.len());
 		assert.equal(entries.reduce((sum, e) => sum + e.size, 0n), a.assetSize());
 
-		// b compared with a, and the reverse, swap added and removed
 		const diff = b.diff(a);
+		assert.deepEqual([diff.added.length, diff.updated.length, diff.removed.length], [8, 6, 0]);
+
+		// the reverse swaps added and removed
 		const back = a.diff(b);
 		assert.deepEqual(diff.added.map((e) => e.name), back.removed.map((e) => e.name));
 		assert.deepEqual(diff.removed.map((e) => e.name), back.added.map((e) => e.name));
@@ -111,6 +113,41 @@ const tests = {
 			audio.encode("test_acb.acb", acb, 1, { codec: "aac", format: "m4a", bitRate: 192000n }),
 		);
 		assert.equal(m4a.subarray(4, 8).toString(), "ftyp");
+	},
+	"audio reads 24-bit PCM": () => {
+		const samples = [0x123456, -0x123456, 0x7fffff, -0x7fffff];
+		const data = Buffer.alloc(3000);
+		for (let i = 0; i < 1000; i++) data.writeIntLE(samples[i % 4], i * 3, 3);
+		const wav = Buffer.concat([Buffer.alloc(44), data]);
+		wav.write("RIFF", 0);
+		wav.writeUInt32LE(wav.length - 8, 4);
+		wav.write("WAVEfmt ", 8);
+		wav.writeUInt32LE(16, 16);
+		wav.writeUInt16LE(1, 20); // PCM
+		wav.writeUInt16LE(1, 22); // channels
+		wav.writeUInt32LE(8000, 24);
+		wav.writeUInt32LE(8000 * 3, 28);
+		wav.writeUInt16LE(3, 32);
+		wav.writeUInt16LE(24, 34);
+		wav.write("data", 36);
+		wav.writeUInt32LE(data.length, 40);
+
+		const [info] = audio.streams("a.wav", wav);
+		assert.equal(info.samples, 1000n);
+		const pcm = audio.decode("a.wav", wav, 1);
+		assert.equal(pcm.samples.length, 1000);
+		samples.forEach((s, i) => assert.ok(Math.abs(pcm.samples[i] - s / 0x7fffff) < 1e-6));
+		const out = Buffer.from(audio.encode("a.wav", wav, 1, { codec: "flac", format: "flac" }));
+		assert.equal(out.subarray(0, 4).toString(), "fLaC");
+
+		// this format has no subsongs
+		throwsPayload(() => audio.decode("a.wav", wav, 2), /out of range/);
+	},
+	"audio throws on bad arguments": () => {
+		const acb = read("test_acb.acb");
+		throwsPayload(() => audio.streams("a\0.acb", acb), /NUL byte/);
+		const options = { codec: "aac", format: "m4a", bitRate: 192n };
+		throwsPayload(() => audio.encode("test_acb.acb", acb, 1, options), /bit rate/);
 	},
 	"audio throws on bad data and bad subsong": () => {
 		throwsPayload(() => audio.streams("bad.acb", new Uint8Array(64)));

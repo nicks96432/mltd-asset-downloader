@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use mltd::decode::audio::encoder::{Encoder, EncoderOutputOptions};
 use mltd::unity::rabex::RabexBundle;
 use mltd::unity::{Bundle as _, Object, RabexExtractor};
-use vgmstream::{SampleFormat, StreamFile, VgmStream};
+use vgmstream::{Config, Format, SampleFormat, StreamFile, VgmStream};
 
 use crate::bindings::exports::mltd::mltd::{audio, manifest, text, unity};
 
@@ -142,28 +142,44 @@ impl unity::GuestBundle for Bundle {
     }
 }
 
-/// Opens `subsong` (from 1, or 0 for the first) of an audio file in memory.
-fn open_audio(sf: &mut StreamFile, subsong: u32) -> Result<VgmStream, String> {
+/// Number of streams in the file of `format`.
+///
+/// Formats without subsongs report 0, and have one stream.
+fn stream_count(format: &Format) -> u32 {
+    u32::try_from(format.subsong_count).unwrap_or(0).max(1)
+}
+
+/// Opens `subsong` (from 1, or 0 for the default one) of an audio file in memory,
+/// to decode it to `f32` samples.
+fn open_audio(sf: &mut StreamFile, subsong: u32) -> Result<(VgmStream, Format), String> {
     let mut vgmstream = VgmStream::new().map_err(to_string)?;
+    vgmstream.setup(Some(&Config { force_sfmt: Some(SampleFormat::Float), ..Config::default() }));
     vgmstream.open(sf, subsong as usize).map_err(to_string)?;
-    Ok(vgmstream)
+
+    // vgmstream ignores the index if the format has no subsongs
+    let format = vgmstream.format().map_err(to_string)?;
+    let count = stream_count(&format);
+    if subsong > count {
+        return Err(format!("subsong {subsong} out of range, the file has {count}"));
+    }
+
+    Ok((vgmstream, format))
 }
 
 impl audio::Guest for Component {
     fn streams(name: String, data: Vec<u8>) -> Result<Vec<audio::StreamInfo>, String> {
         let mut sf = StreamFile::from_bytes(&name, data).map_err(to_string)?;
-        let count = open_audio(&mut sf, 0)?.format().map_err(to_string)?.subsong_count;
+        let (_, format) = open_audio(&mut sf, 0)?;
 
-        // formats without subsongs report 0, and have one stream
-        (1..=u32::try_from(count).unwrap_or(0).max(1))
+        (1..=stream_count(&format))
             .map(|subsong| {
-                let format = open_audio(&mut sf, subsong)?.format().map_err(to_string)?;
+                let (_, format) = open_audio(&mut sf, subsong)?;
                 Ok(audio::StreamInfo {
                     subsong,
                     name: format.stream_name,
                     channels: u32::try_from(format.channels).map_err(to_string)?,
                     sample_rate: u32::try_from(format.sample_rate).map_err(to_string)?,
-                    samples: u64::try_from(format.stream_samples).map_err(to_string)?,
+                    samples: u64::try_from(format.play_samples).map_err(to_string)?,
                 })
             })
             .collect()
@@ -171,26 +187,7 @@ impl audio::Guest for Component {
 
     fn decode(name: String, data: Vec<u8>, subsong: u32) -> Result<audio::Pcm, String> {
         let mut sf = StreamFile::from_bytes(&name, data).map_err(to_string)?;
-        let mut vgmstream = VgmStream::new().map_err(to_string)?;
-        // same as no config, except the sample format
-        vgmstream.setup(Some(&vgmstream::Config {
-            disable_config_override: false,
-            allow_play_forever: false,
-            play_forever: false,
-            ignore_loop: false,
-            force_loop: false,
-            really_force_loop: false,
-            ignore_fade: false,
-            loop_count: 0.0,
-            fade_time: 0.0,
-            fade_delay: 0.0,
-            stereo_track: 0,
-            auto_downmix_channels: 0,
-            force_sfmt: SampleFormat::Float,
-        }));
-        vgmstream.open(&mut sf, subsong as usize).map_err(to_string)?;
-
-        let format = vgmstream.format().map_err(to_string)?;
+        let (mut vgmstream, format) = open_audio(&mut sf, subsong)?;
         if format.sample_format != SampleFormat::Float {
             return Err(format!("unexpected sample format {:?}", format.sample_format));
         }

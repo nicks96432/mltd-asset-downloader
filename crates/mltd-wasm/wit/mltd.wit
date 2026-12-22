@@ -1,5 +1,8 @@
 package mltd:mltd@0.1.0;
 
+// Malformed data can cause a trap instead of an error result. After a trap, the
+// component instance cannot be used, and the caller must make a new instance.
+
 /// Encryption of MLTD text assets.
 interface text {
     /// Decrypts an encrypted MLTD text asset.
@@ -60,7 +63,7 @@ interface unity {
         /// Unity class name, for example `TextAsset` or `Texture2D`.
         class: string,
         name: string,
-        /// Original path of the object before bundled.
+        /// Path of the object before it was put in the bundle.
         orig-path: option<string>,
     }
 
@@ -76,11 +79,18 @@ interface unity {
         text: func(index: u32) -> result<list<u8>, string>;
 
         /// Reads a `Texture2D` and encodes it as PNG.
+        ///
+        /// Malformed texture data can cause a trap. After a trap, the component
+        /// instance cannot be used, and the caller must make a new instance.
         texture-png: func(index: u32) -> result<list<u8>, string>;
     }
 }
 
 /// Game audio, decoded with vgmstream.
+///
+/// The functions read one file only. If the audio data of an `.acb` file is in a
+/// separate `.awb` file, the `.acb` file cannot be opened. The `.awb` file can be
+/// opened, but its streams have no names.
 interface audio {
     /// A stream (subsong) of an audio file.
     record stream-info {
@@ -90,7 +100,7 @@ interface audio {
         name: string,
         channels: u32,
         sample-rate: u32,
-        /// Number of samples per channel.
+        /// Number of samples per channel that `decode` returns.
         samples: u64,
     }
 
@@ -117,6 +127,7 @@ interface audio {
         /// Output format, as a file extension: `wav`, `flac`, `aac` (ADTS), `m4a` or `mp4`.
         format: string,
         /// Bit rate in bits per second, or none for the default of the encoder.
+        /// The minimum for `aac` is 8000.
         bit-rate: option<u64>,
     }
 
