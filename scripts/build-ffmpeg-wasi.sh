@@ -34,6 +34,21 @@ target=${WASI_TARGET:-wasm32-wasip2}
 version=${FFMPEG_VERSION:-9.1}
 build_dir=${BUILD_DIR:-$root/target/ffmpeg-wasi-build}
 
+# Prints the absolute path of a directory. The build changes the directory, and
+# clang and make for Windows cannot read MSYS paths like /c/dir.
+abs_dir() {
+    dir=$(cd "$1" && pwd) || return 1
+    if command -v cygpath > /dev/null 2>&1; then
+        cygpath -m "$dir"
+    else
+        printf '%s\n' "$dir"
+    fi
+}
+
+if [ -n "${WASI_SDK_PATH:-}" ]; then
+    WASI_SDK_PATH=$(abs_dir "$WASI_SDK_PATH")
+fi
+
 if [ -n "${WASI_SYSROOT:-}" ]; then
     sysroot=$WASI_SYSROOT
 elif [ -n "${WASI_SDK_PATH:-}" ]; then
@@ -42,6 +57,7 @@ else
     echo "set WASI_SYSROOT or WASI_SDK_PATH" >&2
     exit 1
 fi
+sysroot=$(abs_dir "$sysroot")
 
 if [ -n "${WASI_SDK_PATH:-}" ] && [ -x "$WASI_SDK_PATH/bin/clang" ]; then
     bin=$WASI_SDK_PATH/bin/
@@ -60,7 +76,10 @@ jobs=${JOBS:-$(nproc 2> /dev/null || echo 4)}
 
 # configure links test programs. Link them as core modules with wasm-ld.
 if [ -n "${WASM_LD:-}" ]; then
-    wasm_ld=$WASM_LD
+    case $WASM_LD in
+        */*) wasm_ld=$(abs_dir "$(dirname "$WASM_LD")")/$(basename "$WASM_LD") ;;
+        *) wasm_ld=$WASM_LD ;;
+    esac
 elif [ -n "$bin" ]; then
     wasm_ld=lld
 else
@@ -104,18 +123,20 @@ if [ -z "${FFMPEG_SOURCE:-}" ]; then
         curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 10 \
             --connect-timeout 30 --output "$build_dir/ffmpeg.tar.xz" \
             "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz"
-        tar -xJf "$build_dir/ffmpeg.tar.xz" -C "$build_dir"
+        # rename the directory after tar succeeds, so that an interrupted run
+        # does not leave an incomplete source directory
+        extract_dir=$build_dir/extract
+        rm -rf "$extract_dir" "$FFMPEG_SOURCE"
+        mkdir "$extract_dir"
+        tar -xJf "$build_dir/ffmpeg.tar.xz" -C "$extract_dir"
+        mv "$extract_dir/ffmpeg-$version" "$FFMPEG_SOURCE"
+        rmdir "$extract_dir"
         rm "$build_dir/ffmpeg.tar.xz"
     fi
 fi
-FFMPEG_SOURCE=$(cd "$FFMPEG_SOURCE" && pwd)
-
-# make for Windows, such as mingw32-make, cannot read MSYS paths like /c/dir
-if command -v cygpath > /dev/null 2>&1; then
-    build_dir=$(cygpath -m "$build_dir")
-    prefix=$(cygpath -m "$prefix")
-    FFMPEG_SOURCE=$(cygpath -m "$FFMPEG_SOURCE")
-fi
+FFMPEG_SOURCE=$(abs_dir "$FFMPEG_SOURCE")
+build_dir=$(abs_dir "$build_dir")
+prefix=$(abs_dir "$prefix")
 
 flags="--target=$target --sysroot=$sysroot $resource_flag"
 # libavutil uses clock(), so we use the process clock emulation of wasi-libc
