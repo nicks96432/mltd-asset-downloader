@@ -2,9 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::error::Repr;
 use ahash::RandomState;
-
 #[cfg(feature = "download")]
 use {
     pin_project_lite::pin_project,
@@ -13,6 +11,8 @@ use {
     std::task::{Context, Poll},
     tokio::io::{AsyncRead, ReadBuf},
 };
+
+use crate::error::Repr;
 
 pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, RandomState>;
 
@@ -133,6 +133,12 @@ pub fn safe_join(base: &Path, path: &str) -> crate::error::Result<PathBuf> {
     Ok(joined)
 }
 
+/// Replaces the characters of `name` that cannot be in a file name, such as path separators.
+#[cfg(any(feature = "decode-audio", feature = "rabex"))]
+pub(crate) fn sanitize_file_name(name: &str) -> String {
+    name.replace(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c), "_")
+}
+
 #[cfg(test)]
 static TEST_LOGGER_INIT: std::sync::Once = std::sync::Once::new();
 
@@ -165,5 +171,12 @@ mod tests {
         assert!(safe_join(base, "../x").is_err());
         assert!(safe_join(base, "a/../../x").is_err());
         assert!(safe_join(base, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    #[cfg(any(feature = "decode-audio", feature = "rabex"))]
+    fn test_sanitize_file_name() {
+        assert_eq!(sanitize_file_name("song_bgm"), "song_bgm");
+        assert_eq!(sanitize_file_name("../..\\C:x\0"), ".._.._C_x_");
     }
 }

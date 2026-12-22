@@ -20,7 +20,7 @@ use super::float::Float;
 use super::texture::{Bytes, Int, decode_texture};
 use super::{Bundle, Class, Error as UnityError, Extractor, Object, Rect, Sprite};
 use crate::error::{Repr, Result};
-use crate::util::HashMap;
+use crate::util::{HashMap, sanitize_file_name};
 
 type TypeTrees = TypeTreeCache<TpkTypeTreeBlob>;
 
@@ -28,7 +28,7 @@ type TypeTrees = TypeTreeCache<TpkTypeTreeBlob>;
 fn sanitize_path(path: &str) -> String {
     path.split(['/', '\\'])
         .filter(|part| !matches!(*part, "" | "." | ".."))
-        .map(|part| part.replace(|c: char| c.is_control() || "<>:\"|?*".contains(c), "_"))
+        .map(sanitize_file_name)
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -272,7 +272,7 @@ impl RabexExtractor {
         (0..count).map(|_| Self { type_trees: Arc::clone(&type_trees) }).collect()
     }
 
-    /// Loads an Unity asset bundle from bytes in memory.
+    /// Loads a Unity asset bundle from bytes in memory.
     ///
     /// # Errors
     ///

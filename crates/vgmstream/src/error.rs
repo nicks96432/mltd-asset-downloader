@@ -14,6 +14,9 @@ pub enum Error {
     #[error("{0} is null")]
     NullPointer(String),
 
+    #[error("{0} contains a NUL byte")]
+    NulByte(&'static str),
+
     #[error("{0} is out of range")]
     OutOfRange(&'static str),
 }

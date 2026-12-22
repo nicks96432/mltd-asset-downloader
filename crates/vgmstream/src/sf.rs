@@ -14,7 +14,8 @@ impl StreamFile {
     ///
     /// # Errors
     ///
-    /// Returns `Error::InitializationFailed` if the initialization failed.
+    /// Returns [`Error::NulByte`] if `path` contains a NUL byte, or [`Error::VgmStream`] if the
+    /// file cannot be opened.
     ///
     /// # Example
     ///
@@ -30,7 +31,7 @@ impl StreamFile {
         P: AsRef<Path>,
     {
         let Ok(path) = CString::new(path.as_ref().to_string_lossy().as_ref()) else {
-            return Err(Error::NullPointer("path".to_string()));
+            return Err(Error::NulByte("path"));
         };
         let inner = unsafe { vgmstream_sys::libstreamfile_open_from_stdio(path.as_ptr()) };
 
@@ -48,7 +49,7 @@ impl StreamFile {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NullPointer`] if `name` contains a NUL byte.
+    /// Returns [`Error::NulByte`] if `name` contains a NUL byte.
     ///
     /// # Example
     ///
@@ -60,7 +61,7 @@ impl StreamFile {
     /// ```
     pub fn from_bytes(name: &str, data: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
         let Ok(name) = CString::new(name) else {
-            return Err(Error::NullPointer("name".to_string()));
+            return Err(Error::NulByte("name"));
         };
 
         Ok(Self { inner: MemoryFile { name, data: data.into() }.into_libsf() })
@@ -212,5 +213,11 @@ mod tests {
         }
 
         sf.buffered().unwrap();
+    }
+
+    #[test]
+    fn test_streamfile_nul_byte() {
+        assert!(matches!(StreamFile::open("a\0.acb"), Err(Error::NulByte("path"))));
+        assert!(matches!(StreamFile::from_bytes("a\0.acb", []), Err(Error::NulByte("name"))));
     }
 }
