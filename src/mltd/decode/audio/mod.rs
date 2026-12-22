@@ -67,7 +67,7 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
     let subsongs = subsong_count(&format);
     tracing::debug!(output_path = %output_dir.display(), subsongs);
 
-    let duplicated = duplicated_stream_names(&mut sf, subsongs)?;
+    let duplicated = duplicated_stream_names(path, subsongs)?;
 
     let results: Vec<Result<()>> = duplicated
         .into_par_iter()
@@ -146,11 +146,20 @@ fn open_subsong(sf: &mut StreamFile, subsong: usize) -> Result<(VgmStream, Forma
 /// Finds the subsongs whose file name from the stream name is also used by another subsong.
 ///
 /// Returns one flag for each subsong. The flag is `false` if the stream name is empty.
-fn duplicated_stream_names(sf: &mut StreamFile, subsongs: usize) -> Result<Vec<bool>> {
-    let mut names = Vec::with_capacity(subsongs);
-    for subsong in 1..=subsongs {
-        names.push(sanitize_file_name(&open_subsong(sf, subsong)?.1.stream_name));
+fn duplicated_stream_names(path: &Path, subsongs: usize) -> Result<Vec<bool>> {
+    if subsongs == 1 {
+        return Ok(vec![false]);
     }
+
+    let names = (1..=subsongs)
+        .into_par_iter()
+        .map(|subsong| {
+            let mut sf = StreamFile::open(path).map_err(AudioDecodeError::from)?;
+            let (_, format) = open_subsong(&mut sf, subsong)?;
+
+            Ok(sanitize_file_name(&format.stream_name))
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     let duplicated = find_duplicated(&names);
     if duplicated.contains(&true) {
