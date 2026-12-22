@@ -145,7 +145,7 @@ pedantic = "warn"
 restriction = "warn"
 
 [workspace]
-members = ["crates/vgmstream", "crates/vgmstream-sys"]
+members = ["crates/mltd-wasm", "crates/vgmstream", "crates/vgmstream-sys"]
 
 [workspace.package]
 edition = "2024"

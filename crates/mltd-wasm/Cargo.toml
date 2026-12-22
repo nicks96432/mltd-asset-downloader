@@ -1,0 +1,17 @@
+[package]
+name = "mltd-wasm"
+version = "0.1.0"
+description = "WebAssembly component of the mltd library"
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+mltd = { path = "../..", default-features = false, features = ["decrypt-text", "rabex"] }
+vgmstream = { path = "../vgmstream" }
+wit-bindgen = "0.64.1"

@@ -1,0 +1,129 @@
+package mltd:mltd@0.1.0;
+
+// Malformed data can cause a trap instead of an error result. After a trap, the
+// component instance cannot be used, and the caller must make a new instance.
+
+/// Encryption of MLTD text assets.
+interface text {
+    /// Decrypts an encrypted MLTD text asset.
+    decrypt: func(cipher: list<u8>) -> result<list<u8>, string>;
+
+    /// Encrypts a text in the same way as MLTD text assets.
+    encrypt: func(plaintext: list<u8>) -> list<u8>;
+}
+
+/// MLTD asset manifests.
+interface manifest {
+    /// An entry of a manifest.
+    record entry {
+        /// Asset name, for example `xxx.unity3d`.
+        name: string,
+        /// SHA-1 hash of the asset.
+        sha1: string,
+        /// File name on the asset server.
+        filename: string,
+        /// Size in bytes.
+        size: u64,
+    }
+
+    /// Difference between two manifests.
+    record diff {
+        added: list<entry>,
+        updated: list<entry>,
+        removed: list<entry>,
+    }
+
+    /// A parsed manifest.
+    resource manifest {
+        /// Parses a MessagePack manifest.
+        parse: static func(data: list<u8>) -> result<manifest, string>;
+
+        /// Number of entries.
+        len: func() -> u64;
+
+        /// Total size of all assets in bytes.
+        asset-size: func() -> u64;
+
+        /// All entries, in manifest order.
+        entries: func() -> list<entry>;
+
+        /// Computes the difference from `other` to this manifest.
+        diff: func(other: borrow<manifest>) -> diff;
+    }
+}
+
+/// Unity asset bundles.
+interface unity {
+    /// An object (asset) in a bundle.
+    record object {
+        /// Index to pass to the methods of `bundle`.
+        index: u32,
+        /// Path ID, unique within a serialized file.
+        path-id: s64,
+        /// Unity class name, e.g. `TextAsset` or `Texture2D`.
+        class: string,
+        name: string,
+        /// Original asset path before bundling.
+        orig-path: option<string>,
+    }
+
+    /// A Unity asset bundle loaded in memory.
+    resource bundle {
+        /// Loads a bundle from its data.
+        load: static func(data: list<u8>) -> result<bundle, string>;
+
+        /// Lists all objects.
+        objects: func() -> list<object>;
+
+        /// Reads the content of a `TextAsset`.
+        text: func(index: u32) -> result<list<u8>, string>;
+
+        /// Reads a `Texture2D` and encodes it as PNG.
+        ///
+        /// Malformed texture data can cause a trap. After a trap, the component
+        /// instance cannot be used, and the caller must make a new instance.
+        texture-png: func(index: u32) -> result<list<u8>, string>;
+    }
+}
+
+/// Game audio, decoded with vgmstream.
+///
+/// The functions read one file only. If the audio data of an `.acb` file is in a
+/// separate `.awb` file, the `.acb` file cannot be opened. The `.awb` file can be
+/// opened, but its streams have no names.
+interface audio {
+    /// A stream (subsong) of an audio file.
+    record stream-info {
+        /// Subsong index, counting from 1.
+        subsong: u32,
+        /// Stream name, may be empty.
+        name: string,
+        channels: u32,
+        sample-rate: u32,
+        /// Samples per channel returned by `decode`.
+        samples: u64,
+    }
+
+    /// Decoded audio.
+    record pcm {
+        channels: u32,
+        sample-rate: u32,
+        /// Interleaved samples in [-1, 1].
+        samples: list<f32>,
+    }
+
+    /// Lists the streams of an audio file, for example an `.acb` file.
+    ///
+    /// `name` is the file name. vgmstream detects the format from its extension.
+    streams: func(name: string, data: list<u8>) -> result<list<stream-info>, string>;
+
+    /// Decodes a stream. `subsong` counts from 1, as in `stream-info`.
+    decode: func(name: string, data: list<u8>, subsong: u32) -> result<pcm, string>;
+}
+
+world mltd {
+    export text;
+    export manifest;
+    export unity;
+    export audio;
+}
