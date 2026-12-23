@@ -135,8 +135,8 @@ tokio-test = "0.4.6"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "fmt", "smallvec", "std"] }
 
 [build-dependencies]
-vergen = { version = "10.1.0", features = ["cargo", "emit_and_set", "rustc"] }
-vergen-gitcl = "10.1.0"
+vergen = { version = "10.2.0", features = ["cargo", "emit_and_set", "rustc"] }
+vergen-gitcl = "10.2.0"
 
 [lints.cargo]
 non_snake_case_features = "allow"
