@@ -45,13 +45,16 @@ Options:
 1. Download executable
     - [Github latest release](https://github.com/nicks96432/mltd-asset-downloader/releases/latest)
     - [main branch CI build](https://nightly.link/nicks96432/mltd-asset-downloader/workflows/build.yaml/main)
-2. Install FFmpeg shared library >= 8.0 version
+2. Install FFmpeg 9.x shared library
     - [FFmpeg official link](https://www.ffmpeg.org/download.html)
-    - Make sure FFmpeg shared library is in your `PATH`
+    - Make sure FFmpeg shared library is in your `PATH` (Windows) or `LD_LIBRARY_PATH` (Linux)
     - On Windows, you can use `winget` to install FFmpeg so that it will be added
       to your `PATH` automatically. For example,
       `winget install BtbN.FFmpeg.LGPL.Shared.9.0`. See `winget search ffmpeg`
       for more options.
+    - On Linux, if your distribution does not have FFmpeg 9.x, you can download a `shared`
+      build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases).
+    - On MacOS, use `brew install ffmpeg`.
 3. Download [AssetRipper](https://github.com/AssetRipper/AssetRipper) to extract
    assets in case it cannot extract files successfully (optional)
     - decompress the zip file and rename the folder to `./AssetRipper`.
@@ -69,7 +72,7 @@ The following tools are required:
     remember to set `LIBCLANG_PATH` environment variable on Windows
 
 - pkg-config (Linux/MacOS)
-- FFmpeg >= 8.0 shared library in your `PATH` (Windows) or `LD_LIBRARY_PATH` (Linux/MacOS)
+- FFmpeg 9.x shared library in your `PATH` (Windows) or `LD_LIBRARY_PATH` (Linux/MacOS)
 
     On Windows, `FFMPEG_DIR` should set to the folder where FFmpeg is installed.
 

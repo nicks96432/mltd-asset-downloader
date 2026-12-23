@@ -45,11 +45,13 @@ Commands:
 1. 下載主程式
     - [Github 最新版本](https://github.com/nicks96432/mltd-asset-downloader/releases/latest)
     - [main 自動編譯版](https://nightly.link/nicks96432/mltd-asset-downloader/workflows/build.yaml/main)
-2. 安裝 FFmpeg >= 8.0 共享函式庫版
+2. 安裝 FFmpeg 9.x 共享函式庫版
     - [FFmpeg 官網連結](https://www.ffmpeg.org/download.html)
-    - 確保 FFmpeg 共享函式庫在你的 `PATH` 裡面
+    - 確保 FFmpeg 共享函式庫在你的 `PATH` (Windows) 或 `LD_LIBRARY_PATH` (Linux) 裡面
     - Windows上可以用 `winget` 來安裝 FFmpeg，這樣它就會被自動加進 `PATH` 裡，例如
       `winget install BtbN.FFmpeg.LGPL.Shared.9.0` 。用 `winget search ffmpeg` 可以查看更多選擇
+    - Linux 發行版如果沒有 FFmpeg 9.x，可以從 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 下載 `shared` 版
+    - MacOS 可以用 `brew install ffmpeg` 安裝
 3. 如果拆包失敗，可下載 [AssetRipper](https://github.com/AssetRipper/AssetRipper)
     - 解壓縮後重新命名為 `./AssetRipper`
     - 或是用 `--asset-ripper-path` 指定執行檔路徑
@@ -66,7 +68,7 @@ Commands:
     Windows上要記得設定 `LIBCLANG_PATH` 環境變數
 
 - pkg-config (Linux/MacOS)
-- 在你的 `PATH` (Windows) 或 `LD_LIBRARY_PATH` (Linux/MacOS) 中有 FFmpeg >= 8.0 共享函式庫版
+- 在你的 `PATH` (Windows) 或 `LD_LIBRARY_PATH` (Linux/MacOS) 中有 FFmpeg 9.x 共享函式庫版
 
     Windows上要額外設定 `FFMPEG_DIR` 環境變數為FFmpeg安裝資料夾
 
