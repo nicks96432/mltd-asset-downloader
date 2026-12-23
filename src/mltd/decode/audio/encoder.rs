@@ -144,11 +144,11 @@ pub struct EncoderOutputOptions<'a> {
     /// `FFmpeg` codec format.
     pub format: &'a str,
 
-    /// Whether to add the subsong index to the stream name in the output filename.
+    /// Text to add to the end of the output filename, before the extension.
     ///
-    /// Set this if other subsongs of the same file have the same stream name, so that the
-    /// output files do not overwrite each other.
-    pub append_index: bool,
+    /// Set this if another subsong has the same output filename, so that the output files do not
+    /// overwrite each other.
+    pub suffix: &'a str,
 
     /// Encoder bit rate in bits per second, or `None` for the codec default.
     ///
@@ -157,6 +157,14 @@ pub struct EncoderOutputOptions<'a> {
 
     /// `FFmpeg` codec and format options.
     pub ffmpeg_options: Option<ffmpeg_next::Dictionary<'a>>,
+}
+
+/// Output filename of a subsong without the suffix and the extension.
+pub(super) fn output_name(prefix: &str, stream_name: &str, subsong_index: usize) -> String {
+    match sanitize_file_name(stream_name) {
+        name if name.is_empty() => format!("{prefix}_{subsong_index}"),
+        name => name,
+    }
 }
 
 impl<'a> Encoder<'a> {
@@ -189,7 +197,7 @@ impl<'a> Encoder<'a> {
     ///     prefix: "test",
     ///     codec: "pcm_s16le",
     ///     format: "wav",
-    ///     append_index: false,
+    ///     suffix: "",
     ///     bit_rate: None,
     ///     ffmpeg_options: None,
     /// };
@@ -234,7 +242,7 @@ impl<'a> Encoder<'a> {
     ///     prefix: "test",
     ///     codec: "flac",
     ///     format: "flac",
-    ///     append_index: false,
+    ///     suffix: "",
     ///     bit_rate: None,
     ///     ffmpeg_options: None,
     /// };
@@ -296,13 +304,12 @@ impl<'a> Encoder<'a> {
         // prefer the lowest rate that is not lower than wanted to avoid downsampling
         encoder.set_rate(choose_sample_rate(&supported_rates, fmt.sample_rate));
 
-        let output_filename = match sanitize_file_name(&fmt.stream_name).as_str() {
-            "" => format!("{}_{}.{}", output_options.prefix, subsong_index, output_options.format),
-            name if output_options.append_index => {
-                format!("{}_{}.{}", name, subsong_index, output_options.format)
-            }
-            name => format!("{}.{}", name, output_options.format),
-        };
+        let output_filename = format!(
+            "{}{}.{}",
+            output_name(output_options.prefix, &fmt.stream_name, subsong_index),
+            output_options.suffix,
+            output_options.format
+        );
         let output_path = output_dir
             .map_or_else(|| PathBuf::from(&output_filename), |dir| dir.join(&output_filename));
 
@@ -615,7 +622,7 @@ impl<'a> Encoder<'a> {
     ///     prefix: "test",
     ///     codec: "pcm_s16le",
     ///     format: "wav",
-    ///     append_index: false,
+    ///     suffix: "",
     ///     bit_rate: None,
     ///     ffmpeg_options: None,
     /// };
@@ -837,27 +844,35 @@ fn choose_sample_rate(supported: &[i32], wanted: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use assert_fs::TempDir;
-    use assert_fs::prelude::*;
-
     use super::*;
+    use crate::decode::audio::fixtures::{TestDir, acb, awb, tone};
     use crate::util::init_test_logger;
 
+    fn test_acb() -> Vec<u8> {
+        acb(&awb(&[tone(440)]))
+    }
+
+    fn test_dir() -> TestDir {
+        let dir = TestDir::new("test.acb");
+        std::fs::write(&dir.input, test_acb()).unwrap();
+        dir
+    }
+
     fn open_test_encoder(
-        dir: &Path,
+        dir: &TestDir,
         codec: &'static str,
         format: &'static str,
         options: Option<ffmpeg_next::Dictionary<'static>>,
     ) -> Result<Encoder<'static>> {
         Encoder::open(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")),
-            0,
-            dir,
+            &dir.input,
+            1,
+            &dir.output,
             &EncoderOutputOptions {
-                prefix: "song3_00test",
+                prefix: "test",
                 codec,
                 format,
-                append_index: false,
+                suffix: "",
                 bit_rate: None,
                 ffmpeg_options: options,
             },
@@ -868,56 +883,54 @@ mod tests {
     fn test_encoder_encode_resample() {
         init_test_logger();
 
-        let dir = TempDir::new().unwrap();
+        let dir = test_dir();
         let mut options = ffmpeg_next::Dictionary::new();
         options.set("ar", "48000");
 
-        let encoder = open_test_encoder(dir.path(), "pcm_s16le", "wav", Some(options)).unwrap();
+        let encoder = open_test_encoder(&dir, "pcm_s16le", "wav", Some(options)).unwrap();
         assert_eq!(encoder.encoder.rate(), 48000);
         encoder.encode().unwrap();
 
-        // 20 seconds of 16-bit stereo audio at 48 kHz, after the 78-byte header
-        let len = std::fs::metadata(dir.child("song3_00test_bgm.wav").path()).unwrap().len();
-        assert!((len - 78).abs_diff(20 * 48000 * 4) < 4 * 64, "unexpected output size {len}");
+        // 1 second of 16-bit stereo audio at 48 kHz, after the 78-byte header
+        let len = std::fs::metadata(dir.output.join("test_1.wav")).unwrap().len();
+        assert!((len - 78).abs_diff(48000 * 4) < 4 * 64, "unexpected output size {len}");
     }
 
     #[test]
     fn test_encoder_failure_leaves_no_file() {
         init_test_logger();
 
-        let dir = TempDir::new().unwrap();
+        let dir = test_dir();
         // pcm_s16le cannot be stored in an MP3 file
-        let result =
-            open_test_encoder(dir.path(), "pcm_s16le", "mp3", None).and_then(Encoder::encode);
+        let result = open_test_encoder(&dir, "pcm_s16le", "mp3", None).and_then(Encoder::encode);
         assert!(result.is_err());
 
-        assert!(open_test_encoder(dir.path(), "pcm_s16le", "unknown_ext", None).is_err());
+        assert!(open_test_encoder(&dir, "pcm_s16le", "unknown_ext", None).is_err());
 
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(dir.output_names(), Vec::<String>::new());
     }
 
     #[test]
     fn test_encoder_same_output() {
         init_test_logger();
 
-        let dir = TempDir::new().unwrap();
-        let output = dir.child("song3_00test_bgm.wav");
-        open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap().encode().unwrap();
-        let expected = std::fs::read(output.path()).unwrap();
+        let dir = test_dir();
+        let output = dir.output.join("test_1.wav");
+        open_test_encoder(&dir, "pcm_s16le", "wav", None).unwrap().encode().unwrap();
+        let expected = std::fs::read(&output).unwrap();
 
-        output.write_str("old").unwrap();
-        let encoders: Vec<_> = (0..4)
-            .map(|_| open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap())
-            .collect();
+        std::fs::write(&output, "old").unwrap();
+        let encoders: Vec<_> =
+            (0..4).map(|_| open_test_encoder(&dir, "pcm_s16le", "wav", None).unwrap()).collect();
         // an output that is not complete does not change the file
-        drop(open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap());
-        assert_eq!(std::fs::read(output.path()).unwrap(), b"old");
+        drop(open_test_encoder(&dir, "pcm_s16le", "wav", None).unwrap());
+        assert_eq!(std::fs::read(&output).unwrap(), b"old");
 
         for encoder in encoders {
             encoder.encode().unwrap();
-            assert!(std::fs::read(output.path()).unwrap() == expected);
+            assert!(std::fs::read(&output).unwrap() == expected);
         }
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(dir.output_names(), ["test_1.wav"]);
     }
 
     #[test]
@@ -925,12 +938,12 @@ mod tests {
         init_test_logger();
 
         // the muxer opens the output file again by its path
-        let dir = TempDir::new().unwrap();
+        let dir = test_dir();
         let mut options = ffmpeg_next::Dictionary::new();
         options.set("movflags", "+faststart");
-        open_test_encoder(dir.path(), "aac", "m4a", Some(options)).unwrap().encode().unwrap();
+        open_test_encoder(&dir, "aac", "m4a", Some(options)).unwrap().encode().unwrap();
 
-        let data = std::fs::read(dir.child("song3_00test_bgm.m4a").path()).unwrap();
+        let data = std::fs::read(dir.output.join("test_1.m4a")).unwrap();
         let position = |name: &[u8]| data.windows(4).position(|w| w == name).unwrap();
         assert!(position(b"moov") < position(b"mdat"));
     }
@@ -940,17 +953,15 @@ mod tests {
         codec: &'static str,
         format: &'static str,
     ) -> Result<Encoder<'static>> {
-        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb"))
-            .expect("cannot read test_acb.acb");
         Encoder::open_bytes(
-            "test_acb.acb",
-            data,
+            "test.acb",
+            test_acb(),
             subsong_index,
             &EncoderOutputOptions {
-                prefix: "song3_00test",
+                prefix: "test",
                 codec,
                 format,
-                append_index: false,
+                suffix: "",
                 bit_rate: None,
                 ffmpeg_options: None,
             },
@@ -961,9 +972,9 @@ mod tests {
     fn test_encoder_encode_to_vec() {
         init_test_logger();
 
-        let dir = TempDir::new().unwrap();
-        open_test_encoder(dir.path(), "pcm_s16le", "wav", None).unwrap().encode().unwrap();
-        let expected = std::fs::read(dir.child("song3_00test_bgm.wav").path()).unwrap();
+        let dir = test_dir();
+        open_test_encoder(&dir, "pcm_s16le", "wav", None).unwrap().encode().unwrap();
+        let expected = std::fs::read(dir.output.join("test_1.wav")).unwrap();
         let wav = open_test_bytes_encoder(1, "pcm_s16le", "wav").unwrap().encode_to_vec().unwrap();
         assert!(wav == expected, "output in memory is not the same as the output file");
 
@@ -977,10 +988,10 @@ mod tests {
 
         assert!(open_test_bytes_encoder(2, "flac", "flac").is_err());
 
-        let dir = TempDir::new().unwrap();
-        let file_encoder = open_test_encoder(dir.path(), "flac", "flac", None).unwrap();
+        let dir = test_dir();
+        let file_encoder = open_test_encoder(&dir, "flac", "flac", None).unwrap();
         assert!(file_encoder.encode_to_vec().is_err());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(dir.output_names(), Vec::<String>::new());
 
         assert!(open_test_bytes_encoder(1, "flac", "flac").unwrap().encode().is_err());
     }
@@ -995,14 +1006,14 @@ mod tests {
                 options.set("movflags", movflags);
             }
             Encoder::open_bytes(
-                "test_acb.acb",
-                std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")).unwrap(),
+                "test.acb",
+                test_acb(),
                 1,
                 &EncoderOutputOptions {
-                    prefix: "song3_00test",
+                    prefix: "test",
                     codec: "aac",
                     format: "m4a",
-                    append_index: false,
+                    suffix: "",
                     bit_rate,
                     ffmpeg_options: Some(options),
                 },
