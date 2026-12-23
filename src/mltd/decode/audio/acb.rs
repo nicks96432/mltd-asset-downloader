@@ -96,6 +96,8 @@ pub fn audio_size(acb: &[u8]) -> Option<u32> {
     let mut row_pos: usize = header.rows_offset.into();
     for _ in 0..header.column_count {
         let info = *acb.get(schema_pos)?;
+        let name_offset = header.strings_offset.checked_add(read_u32(acb, schema_pos + 1)?)?;
+        let name_offset = usize::try_from(name_offset).ok()?;
         schema_pos += 5;
 
         let value_type = info & TYPE_MASK;
@@ -110,8 +112,6 @@ pub fn audio_size(acb: &[u8]) -> Option<u32> {
             return None;
         };
 
-        let name_offset = header.strings_offset.checked_add(read_u32(acb, schema_pos + 1)?)?;
-        let name_offset = usize::try_from(name_offset).ok()?;
         if acb.get(name_offset..)?.starts_with(b"AwbFile\0") {
             // skips the offset of the data
             return if value_type == COLUMN_TYPE_VLDATA {
