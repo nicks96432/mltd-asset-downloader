@@ -49,11 +49,11 @@ jobs:
             export name=$name.exe
 
             export LIBCLANG_PATH=$(dirname "$(which clang.exe)")
-            cargo build-windows --release
-            mv target/release/mltd.exe "target/release/$name"
+            cargo build --profile dist
+            mv target/dist/mltd.exe "target/dist/$name"
           else
-            cargo build --release
-            mv target/release/mltd "target/release/$name"
+            cargo build --profile dist
+            mv target/dist/mltd "target/dist/$name"
           fi
 
           echo "name=$name" >> $GITHUB_OUTPUT
@@ -63,12 +63,12 @@ jobs:
       - name: attest
         uses: actions/attest@v4.2.2
         with:
-          subject-path: target/release/${{ steps.build.outputs.name }}
+          subject-path: target/dist/${{ steps.build.outputs.name }}
 
       - name: Publish artifact
         uses: actions/upload-artifact@v7.0.2
         with:
-          path: target/release/${{ steps.build.outputs.name }}
+          path: target/dist/${{ steps.build.outputs.name }}
           archive: false
           if-no-files-found: error
 

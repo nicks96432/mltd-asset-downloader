@@ -70,15 +70,7 @@ Commands:
 
     Windows上要額外設定 `FFMPEG_DIR` 環境變數為FFmpeg安裝資料夾
 
-環境變數也可以在 `.cargo/config-windows.toml` 中設定。
-
-編譯 (Windows)：
-
-```shell
-cargo build-windows --release
-```
-
-Linux/MacOS：
+編譯：
 
 ```shell
 cargo build --release

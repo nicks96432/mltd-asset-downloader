@@ -5,7 +5,6 @@ build/
 
 .vscode/
 
-.cargo/config-windows.toml
 AssetRipper*/
 
 *.log

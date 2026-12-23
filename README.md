@@ -74,15 +74,7 @@ The following tools are required:
     On Windows, `FFMPEG_DIR` should set to the folder where FFmpeg is installed.
 
 
-Alternatively, you can set the environment variables in `.cargo/config-windows.toml`.
-
-To compile (Windows):
-
-```shell
-cargo build-windows --release
-```
-
-MacOS/Linux:
+To compile:
 
 ```shell
 cargo build --release
