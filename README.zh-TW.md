@@ -5,9 +5,18 @@
 ![GitHub top language](https://img.shields.io/github/languages/top/nicks96432/mltd-asset-downloader)
 [![License](https://img.shields.io/github/license/nicks96432/mltd-asset-downloader)](LICENSE)
 
+[build status]: https://github.com/nicks96432/mltd-asset-downloader/actions/workflows/build.yaml
+
 [English](README.md) | 繁體中文
 
 用Rust寫的偶像大師 百萬人演唱會！ 劇場時光 (MLTD) 遊戲資源下載和提取器
+
+## 為什麼要做這個專案
+
+因為我不想再[失去我最喜歡的遊戲][MLTD TW server end of service]了！
+
+[MLTD TW server end of service]: https://web.archive.org/web/20211126111856/https://millionlive.idolmaster.jp/theaterdays-ch/
+
 
 ## 用法
 
@@ -18,9 +27,9 @@ $ ./mltd --help
 用法: mltd [OPTIONS] <COMMAND>
 
 Commands:
+  decode    解密文字和音訊
   download  從MLTD資源伺服器下載資源包
   unpack    從MLTD的資源包中解包檔案
-  decode    解密文字和音訊
   manifest  從MLTD資源伺服器下載資源包列表
   help      顯示這個說明訊息或是以上指令的說明
 
@@ -34,16 +43,16 @@ Commands:
 ## 下載
 
 1. 下載主程式
-    - [Github最新版本](https://github.com/nicks96432/mltd-asset-downloader/releases/latest)
-    - [main自動編譯版](https://nightly.link/nicks96432/mltd-asset-downloader/workflows/build.yaml/main)
-2. 安裝FFmpeg >= 7.1 共享函式庫版
-    - [FFmpeg官網連結](https://www.ffmpeg.org/download.html)
-    - 確保FFmpeg共享函式庫在你的 `PATH` 裡面
-    - Windows上可以用 `winget` 來安裝FFmpeg，這樣它就會被自動加進`PATH`裡，例如
-      `winget install BtbN.FFmpeg.LGPL.Shared.7.1` 。用 `winget search ffmpeg` 可以查看更多選擇
-3. 如果要拆包，可下載[AssetRipper](https://github.com/AssetRipper/AssetRipper)
-    - 解壓縮後重新命名為`./AssetRipper`
-    - 或是用`--asset-ripper-path`指定執行檔路徑
+    - [Github 最新版本](https://github.com/nicks96432/mltd-asset-downloader/releases/latest)
+    - [main 自動編譯版](https://nightly.link/nicks96432/mltd-asset-downloader/workflows/build.yaml/main)
+2. 安裝 FFmpeg >= 8.0 共享函式庫版
+    - [FFmpeg 官網連結](https://www.ffmpeg.org/download.html)
+    - 確保 FFmpeg 共享函式庫在你的 `PATH` 裡面
+    - Windows上可以用 `winget` 來安裝 FFmpeg，這樣它就會被自動加進 `PATH` 裡，例如
+      `winget install BtbN.FFmpeg.LGPL.Shared.9.0` 。用 `winget search ffmpeg` 可以查看更多選擇
+3. 如果拆包失敗，可下載 [AssetRipper](https://github.com/AssetRipper/AssetRipper)
+    - 解壓縮後重新命名為 `./AssetRipper`
+    - 或是用 `--asset-ripper-path` 指定執行檔路徑
 
 ## 編譯
 
@@ -51,13 +60,13 @@ Commands:
 
 - git
 - rust 編譯工具 ([安裝教學](https://www.rust-lang.org/tools/install))
-- cmake >= 3.6 (vgmstream要用到)
-- clang (bindgen要用到) ([安裝教學](https://rust-lang.github.io/rust-bindgen/requirements.html))
+- cmake >= 3.6 (vgmstream 要用到)
+- clang (bindgen 要用到) ([安裝教學](https://rust-lang.github.io/rust-bindgen/requirements.html))
 
     Windows上要記得設定 `LIBCLANG_PATH` 環境變數
 
 - pkg-config (Linux/MacOS)
-- 在你的 `PATH` (Windows) 或 `LD_LIBRARY_PATH` (Linux/MacOS) 中有FFmpeg >= 7.1 共享函式庫版
+- 在你的 `PATH` (Windows) 或 `LD_LIBRARY_PATH` (Linux/MacOS) 中有 FFmpeg >= 8.0 共享函式庫版
 
     Windows上要額外設定 `FFMPEG_DIR` 環境變數為FFmpeg安裝資料夾
 
@@ -79,15 +88,16 @@ cargo build --release
 
 ## 授權條款
 
-本軟體遵守[MIT](LICENSE)授權條款。
+本軟體遵守 [MIT](LICENSE) 授權條款。
 
-本軟體在[LGPLv2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)授權條款下使用
-[FFmpeg](https://ffmpeg.org)的程式，它的原始碼可以在[這裡](https://github.com/FFmpeg/FFmpeg)
+本軟體在 [LGPLv2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) 授權條款下使用
+[FFmpeg](https://ffmpeg.org) 的程式，它的原始碼可以在[這裡](https://github.com/FFmpeg/FFmpeg)
 下載。
+
+本軟體包含 [vgmstream](https://github.com/vgmstream/vgmstream)，請見它的
+[授權條款](https://github.com/vgmstream/vgmstream/blob/master/COPYING)。
 
 本程式為個人專案，與萬代南夢宮娛樂無關，亦未受其贊助或認可。本程式的任何輸出內容之著作權均屬其作者所有。
 使用或散布本程式的輸出內容，須遵循使用者所在地的相關法律規範。
 
 使用本程式即表示您同意自行承擔因使用本程式而可能產生的任何法律責任。
-
-[build status]: https://github.com/nicks96432/mltd-asset-downloader/actions/workflows/build.yaml
