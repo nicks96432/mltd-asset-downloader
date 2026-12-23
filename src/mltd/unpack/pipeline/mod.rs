@@ -17,7 +17,9 @@
 mod text;
 mod texture;
 
+use std::any::Any;
 use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -26,7 +28,7 @@ use image::ImageFormat;
 #[cfg(feature = "decode-audio")]
 pub use crate::decode::audio::{AudioOptions, decode as decode_audio};
 use crate::error::{Error, Repr, Result};
-use crate::unity::{Bundle, Class, Extractor};
+use crate::unity::{Bundle, Class, Error as UnityError, Extractor};
 use crate::util::safe_join;
 
 /// Options of the unpacking.
@@ -99,6 +101,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Gets the message of a panic from its payload.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|&message| message.to_owned()))
+        .unwrap_or_else(|| "unknown panic".to_owned())
+}
+
 /// Unpacks the files with the given extractors, each of them handles one file at a time.
 ///
 /// Returns the files that failed to unpack, with the reasons.
@@ -141,7 +152,15 @@ where
                     let next = lock(files).next();
                     let Some(path) = next else { break };
 
-                    if let Err(e) = unpack_file(&mut extractor, &path, options) {
+                    // malformed bundles can cause a panic in the parser
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        unpack_file(&mut extractor, &path, options)
+                    }))
+                    .unwrap_or_else(|payload| {
+                        Err(UnityError::Panicked(panic_message(payload.as_ref())).into())
+                    });
+
+                    if let Err(e) = result {
                         let input_path = path.display();
                         tracing::warn!(%input_path, error = ?e, "failed to unpack file");
                         lock(failures).push((path, e));
@@ -243,11 +262,22 @@ where
     #[cfg(feature = "decode-audio")]
     if options.decode_audio {
         tracing::debug!(count = audio_paths.len(), "decoding audio files");
+
+        let mut first_error = None;
         for audio_path in audio_paths {
-            let output_dir = audio_path
+            let result = audio_path
                 .parent()
-                .ok_or_else(|| Repr::UnsafePath(audio_path.display().to_string()))?;
-            decode_audio(&audio_path, output_dir, &options.audio)?;
+                .ok_or_else(|| Repr::UnsafePath(audio_path.display().to_string()).into())
+                .and_then(|output_dir| decode_audio(&audio_path, output_dir, &options.audio));
+
+            if let Err(e) = result {
+                tracing::warn!(path = %audio_path.display(), error = ?e, "failed to decode audio");
+                first_error.get_or_insert(e);
+            }
+        }
+
+        if let Some(e) = first_error {
+            return Err(e);
         }
     }
 
@@ -256,10 +286,75 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, unpack_all};
+    use std::path::Path;
+
+    use image::DynamicImage;
+
+    use super::{Options, unpack_all, unpack_file};
     use crate::ErrorKind;
-    use crate::unity::RabexExtractor;
+    use crate::error::Result;
+    use crate::unity::{Bundle, Class, Extractor, Object, RabexExtractor, Sprite};
     use crate::util::init_test_logger;
+
+    /// An extractor whose bundles have one texture with the given name, and which panics if the
+    /// name of the file is `panic`.
+    struct FakeExtractor(&'static str);
+
+    struct FakeBundle([Object; 1]);
+
+    impl Extractor for FakeExtractor {
+        type Bundle<'a> = FakeBundle;
+
+        fn load(&mut self, path: &Path) -> Result<FakeBundle> {
+            assert!(!path.ends_with("panic"), "malformed bundle");
+
+            let orig_path = Some("assets/image.png".to_owned());
+            Ok(FakeBundle([Object::new(0, 1, Class::Texture2D, self.0.to_owned(), orig_path)]))
+        }
+    }
+
+    impl Bundle for FakeBundle {
+        fn objects(&self) -> &[Object] {
+            &self.0
+        }
+
+        fn text(&self, _: &Object) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+
+        fn texture(&self, _: &Object) -> Result<DynamicImage> {
+            Ok(DynamicImage::new_rgb8(1, 1))
+        }
+
+        fn sprite(&self, _: &Object) -> Result<Sprite> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn test_unpack_all_continues_after_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options::new(dir.path());
+
+        let files = ["panic".into(), "image".into()];
+        let failures = unpack_all(vec![FakeExtractor("image")], files.into_iter(), &options);
+
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].0, Path::new("panic"));
+        assert!(format!("{:?}", failures[0].1).contains("malformed bundle"));
+        assert!(dir.path().join("assets/image_0.png").is_file());
+    }
+
+    #[test]
+    fn test_texture_name_stays_in_output_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options::new(dir.path().join("out"));
+
+        unpack_file(&mut FakeExtractor("../../escaped"), Path::new("image"), &options).unwrap();
+
+        assert!(dir.path().join("out/assets/.._.._escaped_0.png").is_file());
+        assert!(!dir.path().join("escaped_0.png").exists());
+    }
 
     #[test]
     fn test_unpack_all_reports_failures() {
