@@ -41,7 +41,7 @@ pub struct UnpackerArgs {
     pub backend: Backend,
 
     /// The input files, supports glob patterns
-    #[arg(value_name = "PATH", num_args = 1..)]
+    #[arg(value_name = "PATH", num_args = 1.., required = true)]
     pub input_paths: Vec<String>,
 
     /// The output directory
@@ -80,6 +80,9 @@ fn parse_image_format(s: &str) -> Result<image::ImageFormat> {
     let Some(image_format) = image::ImageFormat::from_extension(s) else {
         return Err(anyhow!("invalid image format: {}", s));
     };
+    if !image_format.writing_enabled() {
+        return Err(anyhow!("this build cannot write images in the format: {}", s));
+    }
 
     Ok(image_format)
 }
@@ -114,7 +117,7 @@ impl From<&UnpackerArgs> for Options {
 }
 
 pub fn unpack_files(args: &UnpackerArgs) -> Result<()> {
-    let files = glob_files(&args.input_paths);
+    let files = glob_files(&args.input_paths)?.into_iter();
 
     let options = Options::from(args);
 

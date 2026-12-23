@@ -191,3 +191,65 @@ fn test_unpack() {
         (case.predicate)(&dir, case);
     }
 }
+
+#[test]
+fn test_missing_input_fails() {
+    let dir = TempDir::new().unwrap();
+
+    for command in ["unpack", "decode"] {
+        cargo_bin_cmd!("mltd")
+            .args([command, "missing.*", "-o", "output"])
+            .current_dir(dir.path())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("no file matches `missing.*`"));
+    }
+}
+
+#[test]
+fn test_decode_literal_path_with_glob_characters() {
+    let dir = TempDir::new().unwrap();
+    std::fs::copy("tests/test_text.gtx", dir.child("text[1].gtx.bytes").path()).unwrap();
+
+    cargo_bin_cmd!("mltd")
+        .args(["decode", "text[1].gtx.bytes"])
+        .current_dir(dir.path())
+        .assert()
+        .success();
+
+    dir.child("text[1].gtx").assert(predicate::path::eq_file("tests/test_text_decrypted.gtx"));
+}
+
+#[test]
+fn test_audio_args_separated_by_commas() {
+    let dir = TempDir::new().unwrap();
+
+    cargo_bin_cmd!("mltd")
+        .args(["unpack", "tests/test_acb_awb.unity3d"])
+        .args(["--audio-format", "flac", "--audio-codec", "flac"])
+        .arg("--audio-args=-compression_level=0,-ar=48000")
+        .args([OsStr::new("-o"), dir.path().as_os_str()])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .assert()
+        .success();
+
+    let flac = dir.child("assets/imas/resources/adx2/drama/drama_mtg06_01.flac");
+    let flac = std::fs::read(flac.path()).unwrap();
+    let sample_rate = u32::from_be_bytes(flac[18..22].try_into().unwrap()) >> 12;
+    assert_eq!(sample_rate, 48000);
+}
+
+#[test]
+fn test_unsupported_image_format_is_rejected() {
+    let dir = TempDir::new().unwrap();
+
+    cargo_bin_cmd!("mltd")
+        .args(["unpack", "tests/test_image.unity3d", "--image-ext", "bmp"])
+        .args([OsStr::new("-o"), dir.path().as_os_str()])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot write images in the format: bmp"));
+
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

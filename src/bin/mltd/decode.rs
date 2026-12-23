@@ -8,7 +8,7 @@ use mltd::decode::audio::{AudioOptions, decode as decode_audio};
 #[cfg(feature = "decrypt-text")]
 use mltd::decode::text::decrypt_file;
 use mltd::decode::{AssetKind, asset_kind};
-use rayon::iter::{ParallelBridge, ParallelIterator};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 #[cfg(feature = "decode-audio")]
 use crate::audio::AudioArgs;
@@ -22,7 +22,7 @@ pub struct DecoderArgs {
     /// Encrypted text files (.gtx.bytes, .mld.bytes) are decrypted, and audio files (.acb, .awb)
     /// are decoded, if this build supports them. Other files are skipped, and so are audio files
     /// with the .bytes extension, which vgmstream cannot recognize.
-    #[arg(value_name = "PATH", num_args = 1..)]
+    #[arg(value_name = "PATH", num_args = 1.., required = true)]
     pub input_paths: Vec<String>,
 
     /// The output directory, the output files are written next to the inputs if not specified
@@ -131,6 +131,8 @@ impl Decoder<'_> {
 }
 
 pub fn decode_files(args: &DecoderArgs) -> Result<()> {
+    let files = glob_files(&args.input_paths)?;
+
     if let Some(output) = &args.output {
         std::fs::create_dir_all(output)?;
     }
@@ -141,8 +143,8 @@ pub fn decode_files(args: &DecoderArgs) -> Result<()> {
         audio: AudioOptions::from(&args.audio),
     };
 
-    let failed = glob_files(&args.input_paths)
-        .par_bridge()
+    let failed = files
+        .into_par_iter()
         .filter(|input| {
             decoder
                 .decode_file(input)

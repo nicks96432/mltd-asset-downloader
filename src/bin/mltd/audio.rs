@@ -14,9 +14,9 @@ pub struct AudioArgs {
     #[arg(default_value_t = String::from("pcm_s16le"))]
     pub codec: String,
 
-    /// Encoder bit rate in bits per second, or `None` for the codec default.
+    /// Encoder bit rate in bits per second, defaults to the bit rate of the codec
     ///
-    /// This option is unused in lossless codecs, such as `pcm_s16le` and `flac`.
+    /// This option is unused in lossless codecs, such as `pcm_s16le` and `flac`
     #[arg(long = "audio-bitrate", value_name = "BITRATE", display_order = 2)]
     #[arg(value_parser = parse_bit_rate)]
     pub bit_rate: Option<usize>,
@@ -24,9 +24,9 @@ pub struct AudioArgs {
     /// Arguments to pass to ffmpeg encoder for audio output
     ///
     /// Value should be a list of -arg=value pairs separated by commas, for example
-    /// `-compression_level=12`
+    /// `-compression_level=12,-ar=48000`
     #[arg(long = "audio-args", value_name = "ARGS", display_order = 2)]
-    #[arg(value_parser = parse_key_val, allow_hyphen_values = true)]
+    #[arg(value_parser = parse_key_val, value_delimiter = ',', allow_hyphen_values = true)]
     pub args: Vec<(String, String)>,
 }
 

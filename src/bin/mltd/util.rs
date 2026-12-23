@@ -123,33 +123,39 @@ impl Progress for BarProgress<'_> {
 }
 
 /// Expands the glob `patterns` to the files they match, and warns about the other matches.
+///
+/// # Errors
+///
+/// This function fails if a pattern is invalid or matches no file.
 #[cfg(any(feature = "unpack", feature = "decrypt-text", feature = "decode-audio"))]
-pub fn glob_files(patterns: &[String]) -> impl Iterator<Item = PathBuf> + '_ {
-    patterns
-        .iter()
-        .filter_map(|p| match glob::glob(p) {
-            Ok(paths) => Some(paths),
-            Err(e) => {
-                tracing::warn!(pattern = p, error = ?e, "failed to glob");
-                None
+pub fn glob_files(patterns: &[String]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+
+    for pattern in patterns {
+        if Path::new(pattern).is_file() {
+            files.push(PathBuf::from(pattern));
+            continue;
+        }
+
+        let paths =
+            glob::glob(pattern).with_context(|| format!("invalid glob pattern `{pattern}`"))?;
+        let count = files.len();
+        for path in paths {
+            match path {
+                Ok(path) if path.is_file() => files.push(path),
+                Ok(path) => {
+                    tracing::warn!(path = %path.display(), "input path is not a file");
+                }
+                Err(e) => tracing::warn!(error = ?e, "failed to read directory entry"),
             }
-        })
-        .flatten()
-        .filter_map(|r| match r {
-            Ok(p) => Some(p),
-            Err(e) => {
-                tracing::warn!(error = ?e, "failed to read directory entry");
-                None
-            }
-        })
-        .filter(|p| {
-            if p.is_file() {
-                true
-            } else {
-                tracing::warn!(path = %p.display(), "input path is not a file");
-                false
-            }
-        })
+        }
+
+        if files.len() == count {
+            bail!("no file matches `{pattern}`");
+        }
+    }
+
+    Ok(files)
 }
 
 #[inline]
