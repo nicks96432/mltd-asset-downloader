@@ -59,6 +59,10 @@ fn build(vgmstream_path: &Path, target_os: &str, wasi_sysroot: Option<&Path>) {
             format!("MultiThreaded{}", if crt_static { "" } else { "DLL" }),
         );
 
+    if var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        config.cflag("/MP");
+    }
+
     if let Some(sysroot) = wasi_sysroot {
         let toolchain = Path::new(env!("CARGO_MANIFEST_DIR")).join("wasi.cmake");
         println!("cargo:rerun-if-changed={}", toolchain.display());

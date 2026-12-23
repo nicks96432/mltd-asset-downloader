@@ -155,6 +155,12 @@ license = "MIT"
 [profile.dev]
 split-debuginfo = "unpacked"
 
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.build-override]
+opt-level = 1
+
 [profile.release]
 strip = true
 lto = "thin"
