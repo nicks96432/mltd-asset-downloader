@@ -170,7 +170,6 @@ codegen-units = 20
 [profile.dist]
 inherits = "release"
 lto = "fat"
-panic = "abort"
 codegen-units = 1
 
 # UnityFS v6 header fix (jakobhellermann/RustyAssetBundleEXtractor#1)
