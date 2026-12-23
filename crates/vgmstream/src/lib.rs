@@ -619,33 +619,51 @@ mod tests {
 
     use super::*;
 
-    const ACB_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/test_acb.acb");
-    static ACB_FORMAT: LazyLock<Format> = LazyLock::new(|| Format {
-        channel_layout: ChannelMapping::STEREO,
-        codec_name: "CRI HCA".to_string(),
+    const SAMPLES: u16 = 44100;
+
+    static WAV_FORMAT: LazyLock<Format> = LazyLock::new(|| Format {
+        channel_layout: ChannelMapping::empty(),
+        codec_name: "16-bit Little Endian PCM".to_string(),
         input_channels: 2,
         channels: 2,
-        play_samples: 882_000,
+        play_samples: SAMPLES.into(),
         play_forever: false,
         loop_start: 0,
         loop_end: 0,
-        layout_name: "flat".to_string(),
+        layout_name: "interleave".to_string(),
         loop_flag: false,
-        meta_name: "CRI HCA header".to_string(),
-        sample_format: SampleFormat::Float,
+        meta_name: "RIFF WAVE header".to_string(),
+        sample_format: SampleFormat::Pcm16,
         sample_rate: 44100,
-        sample_size: 4,
-        stream_bitrate: 117_615,
-        stream_name: "song3_00test_bgm".to_string(),
-        stream_samples: 882_000,
-        subsong_count: 1,
+        sample_size: 2,
+        stream_bitrate: 1_411_552,
+        stream_name: String::new(),
+        stream_samples: SAMPLES.into(),
+        subsong_count: 0,
         subsong_index: 0,
-        format_id: 352,
+        format_id: 44,
     });
+
+    /// Makes a 16-bit stereo WAV file.
+    fn wav() -> Vec<u8> {
+        let data: Vec<_> = (0..SAMPLES).flat_map(|i| [i, !i].map(u16::to_le_bytes)).collect();
+        let data = data.as_flattened();
+        let data_len = u32::try_from(data.len()).unwrap();
+
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data_len).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        wav.extend(44100_u32.to_le_bytes());
+        wav.extend((44100_u32 * 4).to_le_bytes());
+        wav.extend(b"\x04\0\x10\0data");
+        wav.extend(data_len.to_le_bytes());
+        wav.extend(data);
+        wav
+    }
 
     fn open_vgmstream() -> VgmStream {
         let mut vgmstream = VgmStream::new().unwrap();
-        let mut sf = StreamFile::open(ACB_PATH).unwrap();
+        let mut sf = StreamFile::from_bytes("test.wav", wav()).unwrap();
 
         vgmstream.open(&mut sf, 0).unwrap();
 
@@ -655,10 +673,10 @@ mod tests {
     #[test]
     fn test_vgmstream_format_and_setup() {
         let vgmstream = open_vgmstream();
-        assert_eq!(vgmstream.format().unwrap(), ACB_FORMAT.to_owned());
+        assert_eq!(vgmstream.format().unwrap(), WAV_FORMAT.to_owned());
 
         let mut vgmstream = VgmStream::new().unwrap();
-        let mut sf = StreamFile::open(ACB_PATH).unwrap();
+        let mut sf = StreamFile::from_bytes("test.wav", wav()).unwrap();
 
         let config = Config {
             disable_config_override: false,
@@ -678,7 +696,9 @@ mod tests {
         vgmstream.setup(Some(&config));
 
         vgmstream.open(&mut sf, 0).unwrap();
-        assert_eq!(vgmstream.format().unwrap(), ACB_FORMAT.to_owned());
+        let expected =
+            Format { sample_format: SampleFormat::Float, sample_size: 4, ..WAV_FORMAT.to_owned() };
+        assert_eq!(vgmstream.format().unwrap(), expected);
     }
 
     #[test]
@@ -695,9 +715,9 @@ mod tests {
 
         assert_eq!(
             size as u64,
-            ACB_FORMAT.stream_samples.cast_unsigned()
-                * u64::from(ACB_FORMAT.sample_size.cast_unsigned())
-                * u64::from(ACB_FORMAT.channels.cast_unsigned())
+            WAV_FORMAT.stream_samples.cast_unsigned()
+                * u64::from(WAV_FORMAT.sample_size.cast_unsigned())
+                * u64::from(WAV_FORMAT.channels.cast_unsigned())
         );
     }
 
@@ -718,9 +738,9 @@ mod tests {
 
         assert_eq!(
             total_size as u64,
-            ACB_FORMAT.stream_samples.cast_unsigned()
-                * u64::from(ACB_FORMAT.sample_size.cast_unsigned())
-                * u64::from(ACB_FORMAT.channels.cast_unsigned())
+            WAV_FORMAT.stream_samples.cast_unsigned()
+                * u64::from(WAV_FORMAT.sample_size.cast_unsigned())
+                * u64::from(WAV_FORMAT.channels.cast_unsigned())
         );
     }
 }

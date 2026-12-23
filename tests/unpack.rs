@@ -50,16 +50,15 @@ struct TestCase {
 
 const TEST_CASES: &[TestCase] = &[
     TestCase {
-        bundle_path: "tests/test_acb.unity3d",
-        expected_path: "tests/test_acb.acb",
-        got_relpath: "assets/imas/resources/adx2/song3/song3_00test.acb",
+        bundle_path: "tests/test_acb_awb.unity3d",
+        expected_path: "tests/test_acb_awb.wav",
+        got_relpath: "assets/imas/resources/adx2/drama/drama_mtg06_01.wav",
         predicate: |dir, case| {
-            let got = dir.child(Path::new(case.got_relpath).with_file_name("song3_00test_bgm.wav"));
-            let expected = Path::new(case.expected_path).with_extension("wav");
+            let got = dir.child(case.got_relpath);
             assert!(
-                wav_audio(got.path()) == wav_audio(&expected),
+                wav_audio(got.path()) == wav_audio(Path::new(case.expected_path)),
                 "decoded audio differs from {}",
-                expected.display()
+                case.expected_path
             );
         },
     },
@@ -94,29 +93,30 @@ const TEST_CASES: &[TestCase] = &[
 #[test]
 fn test_unpack_raw_then_decode_audio() {
     let dir = TempDir::new().unwrap();
-    let relpath = Path::new("assets/imas/resources/adx2/song3");
+    let output = dir.child("assets/imas/resources/adx2/drama");
 
     cargo_bin_cmd!("mltd")
-        .args(["unpack", "tests/test_acb.unity3d", "--raw"])
+        .args(["unpack", "tests/test_acb_awb.unity3d", "--raw"])
         .args([OsStr::new("-o"), dir.path().as_os_str()])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .assert()
         .success();
 
-    // the audio is written but not decoded
-    let raw = dir.child(relpath.join("song3_00test.acb"));
-    raw.assert(predicate::path::eq_file("tests/test_acb.acb"));
-    let wav = dir.child(relpath.join("song3_00test_bgm.wav"));
+    let acb = output.child("drama_mtg06_01.acb");
+    let awb = output.child("drama_mtg06_01.awb");
+    acb.assert(predicate::path::is_file());
+    awb.assert(predicate::path::is_file());
+    let wav = output.child("drama_mtg06_01.wav");
     wav.assert(predicate::path::missing());
 
     cargo_bin_cmd!("mltd")
         .arg("decode")
-        .arg(raw.path())
+        .args([acb.path(), awb.path()])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .assert()
         .success();
 
-    assert!(wav_audio(wav.path()) == wav_audio(Path::new("tests/test_acb.wav")));
+    assert!(wav_audio(wav.path()) == wav_audio(Path::new("tests/test_acb_awb.wav")));
 }
 
 #[test]
