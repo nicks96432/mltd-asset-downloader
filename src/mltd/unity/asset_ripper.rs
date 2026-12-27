@@ -1,5 +1,7 @@
 //! Asset Ripper client.
 
+#![allow(deprecated)]
+
 use std::cell::OnceCell;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -24,6 +26,10 @@ use crate::util::HashMap;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Asset Ripper client.
+#[deprecated(
+    since = "3.0.0",
+    note = "the AssetRipper backend is deprecated and will be removed in v4.0; use `RabexExtractor` instead"
+)]
 #[derive(Debug)]
 pub struct AssetRipper {
     /// Base URL of Asset Ripper.
@@ -437,6 +443,10 @@ impl Extractor for AssetRipper {
 ///
 /// Asset Ripper cannot load new files after loading any files, so it is reset when the bundle
 /// is dropped.
+#[deprecated(
+    since = "3.0.0",
+    note = "the AssetRipper backend is deprecated and will be removed in v4.0; use `RabexExtractor` instead"
+)]
 pub struct AssetRipperBundle<'a> {
     ripper: &'a AssetRipper,
 
@@ -661,12 +671,12 @@ mod tests {
     fn test_cases() -> [TestCase; 3] {
         [
             TestCase {
-                path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.unity3d"),
-                object_count: 2,
-                path_id: -0x6924_71bf_cbe7_e9c6,
+                path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb_awb.unity3d"),
+                object_count: 3,
+                path_id: -0x6cf7_7bfb_5b55_db24,
                 class: Class::TextAsset,
-                name: "song3_00test.acb",
-                orig_path: "assets/imas/resources/adx2/song3/song3_00test.acb.bytes",
+                name: "drama_mtg06_01.acb",
+                orig_path: "assets/imas/resources/adx2/drama/drama_mtg06_01.acb.bytes",
             },
             TestCase {
                 path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.unity3d"),
@@ -704,12 +714,12 @@ mod tests {
 
         // text extraction
         {
-            let case = &cases[0];
+            let case = &cases[2];
             let bundle = asset_ripper.load(case.path.as_ref()).unwrap();
             let object = bundle.objects().iter().find(|o| case.matches(o)).unwrap();
 
             let expected =
-                std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb"));
+                std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_text.gtx"));
             assert_eq!(bundle.text(object).unwrap(), expected.unwrap());
         }
 

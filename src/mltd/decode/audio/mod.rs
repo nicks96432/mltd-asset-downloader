@@ -1,6 +1,9 @@
 //! Decodes the audio files unpacked from the assets.
 
+mod acb;
 pub mod encoder;
+#[cfg(test)]
+mod fixtures;
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -9,9 +12,9 @@ use ahash::HashMapExt;
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use vgmstream::{Config, Format, SampleFormat, StreamFile, VgmStream};
 
-use self::encoder::{AudioDecodeError, Encoder, EncoderOutputOptions};
+use self::encoder::{AudioDecodeError, Encoder, EncoderOutputOptions, output_name};
 use crate::error::{Repr, Result};
-use crate::util::{HashMap, sanitize_file_name};
+use crate::util::HashMap;
 
 /// Options of the audio output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +44,6 @@ impl Default for AudioOptions {
 }
 
 /// Decodes all the subsongs of the audio file `path` into `output_dir`.
-///
 /// The decoded files are named after `path`.
 ///
 /// # Errors
@@ -63,16 +65,27 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
     tracing::info!(output_path = %output_dir.display(), "extracting audio");
 
     let mut sf = StreamFile::open(path).map_err(AudioDecodeError::from)?;
-    let (_, format) = open_subsong(&mut sf, 0)?;
+    let format = match open_subsong(&mut sf, 0) {
+        Ok((_, format)) => format,
+        Err(_) if data_is_in_awb(path) => {
+            tracing::debug!(
+                input_path = %path.display(),
+                "skipped, the audio is in the .awb file of the same name"
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     let subsongs = subsong_count(&format);
     tracing::debug!(output_path = %output_dir.display(), subsongs);
 
-    let duplicated = duplicated_stream_names(path, subsongs)?;
+    let names = output_names(path, prefix, &format)?;
+    let suffixes = output_suffixes(&names, &embedded_output_names(path, prefix));
 
-    let results: Vec<Result<()>> = duplicated
+    let results: Vec<Result<()>> = suffixes
         .into_par_iter()
         .enumerate()
-        .map(|(i, append_index)| -> Result<()> {
+        .map(|(i, suffix)| -> Result<()> {
             let mut ffmpeg_options = ffmpeg_next::Dictionary::new();
             for (key, value) in &options.ffmpeg_args {
                 ffmpeg_options.set(key, value);
@@ -82,7 +95,7 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
                 prefix,
                 codec: &options.codec,
                 format: &options.format,
-                append_index,
+                suffix: &suffix,
                 bit_rate: options.bit_rate,
                 ffmpeg_options: Some(ffmpeg_options),
             };
@@ -105,6 +118,16 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
     }
 
     Ok(())
+}
+
+/// Checks if `path` is an `.acb` file without audio, and the `.awb` file of the same name is next
+/// to it.
+///
+/// Returns `false` if the `.acb` file is damaged.
+fn data_is_in_awb(path: &Path) -> bool {
+    path.extension() == Some(OsStr::new("acb"))
+        && path.with_extension("awb").is_file()
+        && std::fs::read(path).is_ok_and(|data| acb::audio_size(&data) == Some(0))
 }
 
 /// Number of subsongs in the file of `format`.
@@ -143,134 +166,148 @@ fn open_subsong(sf: &mut StreamFile, subsong: usize) -> Result<(VgmStream, Forma
     Ok((vgmstream, format))
 }
 
-/// Finds the subsongs whose file name from the stream name is also used by another subsong.
-///
-/// Returns one flag for each subsong. The flag is `false` if the stream name is empty.
-fn duplicated_stream_names(path: &Path, subsongs: usize) -> Result<Vec<bool>> {
+/// Gets the output names of the subsongs in the file `path`, whose first subsong has `format`.
+fn output_names(path: &Path, prefix: &str, format: &Format) -> Result<Vec<String>> {
+    let subsongs = subsong_count(format);
     if subsongs == 1 {
-        return Ok(vec![false]);
+        return Ok(vec![output_name(prefix, &format.stream_name, 1)]);
     }
 
-    let names = (1..=subsongs)
+    (1..=subsongs)
         .into_par_iter()
         .map(|subsong| {
             let mut sf = StreamFile::open(path).map_err(AudioDecodeError::from)?;
             let (_, format) = open_subsong(&mut sf, subsong)?;
 
-            Ok(sanitize_file_name(&format.stream_name))
+            Ok(output_name(prefix, &format.stream_name, subsong))
         })
-        .collect::<Result<Vec<_>>>()?;
-
-    let duplicated = find_duplicated(&names);
-    if duplicated.contains(&true) {
-        tracing::warn!(?names, "some subsongs have the same stream name, adding subsong index");
-    }
-
-    Ok(duplicated)
+        .collect()
 }
 
-/// Returns `true` for each name that is not empty and appears more than once.
-fn find_duplicated(names: &[String]) -> Vec<bool> {
-    let mut counts = HashMap::<&str, usize>::new();
-    for name in names {
-        *counts.entry(name.as_str()).or_default() += 1;
+/// Gets the output names of the subsongs in the `.acb` file next to the `.awb` file `path`.
+///
+/// Returns nothing if there is no such file, or if it cannot be decoded.
+fn embedded_output_names(path: &Path, prefix: &str) -> Vec<String> {
+    let acb_path = path.with_extension("acb");
+    if path.extension() != Some(OsStr::new("awb")) || !acb_path.is_file() {
+        return Vec::new();
     }
 
-    names.iter().map(|name| !name.is_empty() && counts[name.as_str()] > 1).collect()
+    let names = StreamFile::open(&acb_path)
+        .map_err(|e| AudioDecodeError::from(e).into())
+        .and_then(|mut sf| open_subsong(&mut sf, 0))
+        .and_then(|(_, format)| output_names(&acb_path, prefix, &format));
+
+    names.unwrap_or_default()
+}
+
+/// Gets the suffixes that make the output names of the subsongs unique.
+///
+/// `embedded_names` are the names from the `.acb` file, if `names` are from its `.awb` file.
+fn output_suffixes(names: &[String], embedded_names: &[String]) -> Vec<String> {
+    let mut suffixes = index_suffixes(names);
+
+    let with_suffixes = |names: &[String], suffixes: &[String]| -> Vec<String> {
+        std::iter::zip(names, suffixes).map(|(n, s)| format!("{n}{s}").to_lowercase()).collect()
+    };
+    let embedded = with_suffixes(embedded_names, &index_suffixes(embedded_names));
+    for (name, suffix) in std::iter::zip(with_suffixes(names, &suffixes), &mut suffixes) {
+        if embedded.contains(&name) {
+            suffix.push_str("_awb");
+        }
+    }
+
+    if suffixes.iter().any(|suffix| !suffix.is_empty()) {
+        tracing::warn!(?names, ?suffixes, "some subsongs have the same name, adding suffixes");
+    }
+
+    suffixes
+}
+
+/// Returns the subsong index as the suffix for each name that appears more than once.
+fn index_suffixes(names: &[String]) -> Vec<String> {
+    let mut counts = HashMap::<String, usize>::new();
+    for name in names {
+        *counts.entry(name.to_lowercase()).or_default() += 1;
+    }
+
+    names
+        .iter()
+        .zip(1..)
+        .map(
+            |(name, i)| {
+                if counts[&name.to_lowercase()] > 1 { format!("_{i}") } else { String::new() }
+            },
+        )
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use assert_fs::TempDir;
-
+    use super::fixtures::{TestDir, acb, awb, tone, wav};
     use super::*;
-
-    fn wav(bits: u16, data: &[u8]) -> Vec<u8> {
-        let block = bits / 8;
-        let data_len = u32::try_from(data.len()).unwrap();
-
-        let mut wav = b"RIFF".to_vec();
-        wav.extend((36 + data_len).to_le_bytes());
-        wav.extend(b"WAVEfmt ");
-        wav.extend(16_u32.to_le_bytes());
-        wav.extend([1_u16, 1].map(u16::to_le_bytes).as_flattened());
-        wav.extend([8000, 8000 * u32::from(block)].map(u32::to_le_bytes).as_flattened());
-        wav.extend([block, bits].map(u16::to_le_bytes).as_flattened());
-        wav.extend(b"data");
-        wav.extend(data_len.to_le_bytes());
-        wav.extend(data);
-        wav
-    }
-
-    fn awb(subsongs: u16) -> Vec<u8> {
-        const ALIGN: usize = 0x20;
-
-        let acb =
-            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")).unwrap();
-        let start = acb.windows(4).position(|w| w == b"AFS2").unwrap();
-        // the header has one 2-byte ID and two offsets
-        let offset_size = usize::from(acb[start + 5]);
-        let offset = |i: usize| {
-            let at = start + 0x12 + i * offset_size;
-            let mut bytes = [0; 4];
-            bytes[..offset_size].copy_from_slice(&acb[at..at + offset_size]);
-            u32::from_le_bytes(bytes) as usize
-        };
-        let hca = &acb[start + offset(0).next_multiple_of(ALIGN)..start + offset(1)];
-
-        let count = usize::from(subsongs);
-        let mut awb = b"AFS2\x01\x04\x02\x00".to_vec();
-        awb.extend(u32::from(subsongs).to_le_bytes());
-        awb.extend([0x20, 0, 0, 0]);
-        awb.extend((0..subsongs).flat_map(u16::to_le_bytes));
-        let first = (awb.len() + (count + 1) * 4).next_multiple_of(ALIGN);
-        let size = hca.len().next_multiple_of(ALIGN);
-        for i in 0..=count {
-            awb.extend(u32::try_from(first + i * size).unwrap().to_le_bytes());
-        }
-        for i in 0..count {
-            awb.resize(first + i * size, 0);
-            awb.extend(hca);
-        }
-        awb.resize(first + count * size, 0);
-        awb
-    }
-
-    fn file_names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
 
     #[test]
     fn test_decode_all_subsongs() {
-        let dir = TempDir::new().unwrap();
-        let input = dir.path().join("test.awb");
-        std::fs::write(&input, awb(3)).unwrap();
-        let output = dir.path().join("output");
-        std::fs::create_dir(&output).unwrap();
+        let dir = TestDir::new("test.awb");
+        std::fs::write(&dir.input, awb(&[tone(220), tone(330), tone(440)])).unwrap();
 
-        decode(&input, &output, &AudioOptions::default()).unwrap();
-        assert_eq!(file_names(&output), ["test_1.wav", "test_2.wav", "test_3.wav"]);
+        decode(&dir.input, &dir.output, &AudioOptions::default()).unwrap();
+        assert_eq!(dir.output_names(), ["test_1.wav", "test_2.wav", "test_3.wav"]);
+    }
+
+    #[test]
+    fn test_decode_acb_and_awb() {
+        let dir = TestDir::new("test.acb");
+        let awb_path = dir.input.with_extension("awb");
+        std::fs::write(&dir.input, acb(&awb(&[tone(220)]))).unwrap();
+        std::fs::write(&awb_path, awb(&[tone(330), tone(440)])).unwrap();
+
+        // the first subsongs of the two files have the same name
+        for path in [&dir.input, &awb_path] {
+            decode(path, &dir.output, &AudioOptions::default()).unwrap();
+        }
+        assert_eq!(dir.output_names(), ["test_1.wav", "test_1_awb.wav", "test_2.wav"]);
+    }
+
+    #[test]
+    fn test_decode_acb_without_audio() {
+        let dir = TestDir::new("test.acb");
+        std::fs::write(&dir.input, acb(&[])).unwrap();
+        assert!(decode(&dir.input, &dir.output, &AudioOptions::default()).is_err());
+
+        let awb_path = dir.input.with_extension("awb");
+        std::fs::write(&awb_path, awb(&[tone(440)])).unwrap();
+        decode(&dir.input, &dir.output, &AudioOptions::default()).unwrap();
+        assert_eq!(dir.output_names(), Vec::<String>::new());
+
+        decode(&awb_path, &dir.output, &AudioOptions::default()).unwrap();
+        assert_eq!(dir.output_names(), ["test_1.wav"]);
+    }
+
+    #[test]
+    fn test_decode_acb_with_damaged_audio() {
+        let dir = TestDir::new("test.acb");
+        std::fs::write(dir.input.with_extension("awb"), awb(&[tone(440)])).unwrap();
+
+        // the .awb file does not hide the failure
+        for data in [acb(&[0; 1234]), b"@UTF".to_vec()] {
+            std::fs::write(&dir.input, data).unwrap();
+            assert!(decode(&dir.input, &dir.output, &AudioOptions::default()).is_err());
+        }
     }
 
     #[test]
     fn test_decode_pcm24_without_subsongs() {
-        let dir = TempDir::new().unwrap();
-        let input = dir.path().join("test.wav");
+        let dir = TestDir::new("test.wav");
         let samples = [0x12_3456_i32, -0x12_3456, 0x7f_ffff, -0x80_0000].repeat(1000);
         let data: Vec<_> = samples.iter().flat_map(|s| s.to_le_bytes()[..3].to_vec()).collect();
-        std::fs::write(&input, wav(24, &data)).unwrap();
-        let output = dir.path().join("output");
-        std::fs::create_dir(&output).unwrap();
+        std::fs::write(&dir.input, wav(1, 8000, 24, &data)).unwrap();
 
         let options = AudioOptions { codec: "pcm_s24le".to_owned(), ..Default::default() };
-        decode(&input, &output, &options).unwrap();
+        decode(&dir.input, &dir.output, &options).unwrap();
 
-        let result = std::fs::read(output.join("test_1.wav")).unwrap();
+        let result = std::fs::read(dir.output.join("test_1.wav")).unwrap();
         let result = &result[result.len() - data.len()..];
         // vgmstream converts the samples through f32, which has a small rounding error
         let sample = |b: &[u8; 3]| i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
@@ -282,16 +319,24 @@ mod tests {
 
     #[test]
     fn test_open_subsong_out_of_range() {
-        let mut sf = StreamFile::from_bytes("test.wav", wav(16, &[0; 2000])).unwrap();
+        let mut sf = StreamFile::from_bytes("test.wav", wav(1, 8000, 16, &[0; 2000])).unwrap();
         assert!(open_subsong(&mut sf, 0).is_ok());
         assert!(open_subsong(&mut sf, 1).is_ok());
         assert!(open_subsong(&mut sf, 2).is_err());
     }
 
     #[test]
-    fn test_find_duplicated() {
-        let names = ["bgm", "se", "bgm", "", ""].map(String::from);
-        assert_eq!(find_duplicated(&names), [true, false, true, false, false]);
-        assert_eq!(find_duplicated(&[]), Vec::<bool>::new());
+    fn test_output_suffixes() {
+        let suffixes = |names: &[&str], embedded: &[&str]| {
+            let to_strings =
+                |names: &[&str]| -> Vec<_> { names.iter().map(|&name| name.to_owned()).collect() };
+            output_suffixes(&to_strings(names), &to_strings(embedded))
+        };
+
+        assert_eq!(suffixes(&["bgm", "se"], &["voice"]), ["", ""]);
+        assert_eq!(suffixes(&["bgm", "se", "BGM"], &[]), ["_1", "", "_3"]);
+        assert_eq!(suffixes(&["bgm", "se"], &["Bgm"]), ["_awb", ""]);
+        assert_eq!(suffixes(&["bgm", "bgm"], &["bgm", "bgm"]), ["_1_awb", "_2_awb"]);
+        assert_eq!(suffixes(&["bgm"], &["bgm", "bgm"]), [""]);
     }
 }

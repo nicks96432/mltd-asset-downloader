@@ -507,13 +507,13 @@ mod tests {
 
         [
             TestCase {
-                path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.unity3d"),
-                object_count: 2,
+                path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb_awb.unity3d"),
+                object_count: 3,
                 object: object(
-                    -0x6924_71bf_cbe7_e9c6,
+                    -0x6cf7_7bfb_5b55_db24,
                     Class::TextAsset,
-                    "song3_00test.acb",
-                    "assets/imas/resources/adx2/song3/song3_00test.acb.bytes",
+                    "drama_mtg06_01.acb",
+                    "assets/imas/resources/adx2/drama/drama_mtg06_01.acb.bytes",
                 ),
             },
             TestCase {
@@ -608,17 +608,12 @@ mod tests {
         init_test_logger();
 
         let mut extractor = RabexExtractor::new();
-        let cases = test_cases();
-        let expected = [
-            (0, concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_acb.acb")),
-            (2, concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_text.gtx")),
-        ];
+        let case = &test_cases()[2];
+        let bundle = extractor.load(case.path.as_ref()).unwrap();
 
-        for (i, path) in expected {
-            let bundle = extractor.load(cases[i].path.as_ref()).unwrap();
-
-            assert_eq!(bundle.text(&cases[i].object).unwrap(), std::fs::read(path).unwrap());
-        }
+        let expected =
+            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_text.gtx")).unwrap();
+        assert_eq!(bundle.text(&case.object).unwrap(), expected);
     }
 
     #[test]

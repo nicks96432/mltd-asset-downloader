@@ -60,6 +60,11 @@ pub enum Error {
     #[error("unexpected AssetRipper page layout: cannot find {0}")]
     PageLayout(&'static str),
 
+    /// The code that reads the bundle panicked, which malformed data can cause.
+    #[cfg(feature = "unpack")]
+    #[error("panicked while unpacking: {0}")]
+    Panicked(String),
+
     /// Parsing or decoding the content failed.
     #[error("failed to {what}")]
     Corrupted {

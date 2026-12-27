@@ -11,6 +11,7 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 use crate::error::{Repr, Result};
 use crate::unity::{Bundle, Class, Object, Rect};
 use crate::unpack::puzzle::{ex4c_name, solve_puzzle, stack_strips};
+use crate::util::sanitize_file_name;
 
 /// The textures that are the strips of an image, by the name of the image. The strips of an
 /// image are in the order from top to bottom.
@@ -70,10 +71,11 @@ pub(super) fn extract(
 
     // rayon workers do not inherit the span of the caller
     let span = tracing::Span::current();
+
+    let name = sanitize_file_name(&texture.name);
     images.into_iter().enumerate().par_bridge().try_for_each(|(i, image)| -> Result<()> {
         let _entered = span.enter();
-        let path =
-            output_dir.join(format!("{}_{}.{}", texture.name, i, format.extensions_str()[0]));
+        let path = output_dir.join(format!("{}_{}.{}", name, i, format.extensions_str()[0]));
 
         write_image(&image, &path, format)
     })

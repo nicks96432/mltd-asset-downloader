@@ -172,12 +172,10 @@ impl MemoryFile {
 mod tests {
     use super::*;
 
-    const ACB_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/test_acb.acb");
-
     #[test]
     fn test_streamfile_from_bytes() {
-        let data = std::fs::read(ACB_PATH).unwrap();
-        let sf = StreamFile::from_bytes("test_acb.acb", data.clone()).unwrap();
+        let data: Vec<_> = (0..=u8::MAX).collect();
+        let sf = StreamFile::from_bytes("test.acb", data.clone()).unwrap();
 
         let libsf = unsafe { sf.inner.as_ref() };
         let (read, get_size, get_name, open) = (
@@ -189,7 +187,7 @@ mod tests {
 
         unsafe {
             assert_eq!(get_size(libsf.user_data), data.len() as i64);
-            assert_eq!(CStr::from_ptr(get_name(libsf.user_data)), c"test_acb.acb");
+            assert_eq!(CStr::from_ptr(get_name(libsf.user_data)), c"test.acb");
 
             let mut buf = [0u8; 16];
             let tail = data.len() as i64 - 4;
@@ -199,7 +197,7 @@ mod tests {
             assert_eq!(read(libsf.user_data, buf.as_mut_ptr(), -1, 16), 0);
 
             assert!(open(libsf.user_data, c"other.awb".as_ptr()).is_null());
-            let reopened = open(libsf.user_data, c"test_acb.acb".as_ptr());
+            let reopened = open(libsf.user_data, c"test.acb".as_ptr());
             assert!(!reopened.is_null());
             (*reopened).close.unwrap()(reopened);
         }

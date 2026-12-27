@@ -24,6 +24,15 @@ const throwsPayload = (f, pattern) =>
 // width and height in the IHDR chunk of a PNG file
 const pngSize = (png) => [png.readUInt32BE(16), png.readUInt32BE(20)];
 
+// the .awb file in the audio bundle
+const readAwb = () => {
+	const bundle = unity.Bundle.load(read("test_acb_awb.unity3d"));
+	const asset = bundle
+		.objects()
+		.find((o) => o.name === "drama_mtg06_01.awb" && o.class === "TextAsset");
+	return bundle.text(asset.index);
+};
+
 const tests = {
 	"decrypt text": () => {
 		const plain = text.decrypt(read("test_text.gtx"));
@@ -104,24 +113,25 @@ const tests = {
 		throwsPayload(() => bundle.texturePng(0));
 	},
 	"audio lists the streams": () => {
-		assert.deepEqual(audio.streams("test_acb.acb", read("test_acb.acb")), [
+		// the name is in the .acb file, which is not given
+		assert.deepEqual(audio.streams("test.awb", readAwb()), [
 			{
 				subsong: 1,
-				name: "song3_00test_bgm",
+				name: "",
 				channels: 2,
 				sampleRate: 44100,
-				samples: 882000n,
+				samples: 303188n,
 			},
 		]);
 	},
 	"audio decodes like the native build": () => {
-		const pcm = audio.decode("test_acb.acb", read("test_acb.acb"), 1);
+		const pcm = audio.decode("test.awb", readAwb(), 1);
 		assert.equal(pcm.channels, 2);
 		assert.equal(pcm.sampleRate, 44100);
-		assert.equal(pcm.samples.length, 882000 * 2);
+		assert.equal(pcm.samples.length, 303188 * 2);
 
-		// test_acb.wav is the pcm_s16le output of the native build
-		const wav = read("test_acb.wav");
+		// test_acb_awb.wav is the pcm_s16le output of the native build
+		const wav = read("test_acb_awb.wav");
 		const data = wav.indexOf("data") + 8;
 		const s16 = new Int16Array(
 			wav.buffer.slice(wav.byteOffset + data, wav.byteOffset + wav.length),
@@ -167,13 +177,13 @@ const tests = {
 	},
 	"audio throws on a bad name": () => {
 		throwsPayload(
-			() => audio.streams("a\0.acb", read("test_acb.acb")),
+			() => audio.streams("a\0.acb", new Uint8Array(64)),
 			/NUL byte/,
 		);
 	},
 	"audio throws on bad data and bad subsong": () => {
 		throwsPayload(() => audio.streams("bad.acb", new Uint8Array(64)));
-		throwsPayload(() => audio.decode("test_acb.acb", read("test_acb.acb"), 2));
+		throwsPayload(() => audio.decode("test.awb", readAwb(), 2));
 	},
 };
 

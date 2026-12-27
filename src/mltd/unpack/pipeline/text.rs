@@ -1,10 +1,20 @@
 //! Unpacks `TextAssets`.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::decode::{AssetKind, asset_kind};
 use crate::error::{Repr, Result};
 use crate::unity::{Bundle, Object};
+
+/// Removes the `.bytes` extension that Unity adds.
+fn strip_bytes(path: &Path) -> PathBuf {
+    if path.extension() == Some(OsStr::new("bytes")) {
+        path.with_extension("")
+    } else {
+        path.to_path_buf()
+    }
+}
 
 /// Writes a [`Class::TextAsset`](crate::unity::Class::TextAsset) to `output_path`,
 /// removes `.bytes` extension, and decrypts it if it's encrypted and `decrypt` is `true`.
@@ -18,8 +28,7 @@ pub(super) fn extract(
     output_path: &Path,
     decrypt: bool,
 ) -> Result<Option<PathBuf>> {
-    // remove .bytes
-    let stripped_path = output_path.with_extension("");
+    let stripped_path = strip_bytes(output_path);
     let kind = asset_kind(&stripped_path);
 
     let data = bundle.text(object)?;
@@ -63,4 +72,22 @@ fn decrypt_data(data: &[u8]) -> Result<Vec<u8>> {
 #[allow(clippy::unnecessary_wraps)]
 fn decrypt_data(data: &[u8]) -> Result<Vec<u8>> {
     Ok(data.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_bytes() {
+        for (path, expected) in [
+            ("a/song.acb.bytes", "a/song.acb"),
+            ("a/text.json", "a/text.json"),
+            ("a/new_1.txt", "a/new_1.txt"),
+            ("a/toc.asset", "a/toc.asset"),
+            ("a/name", "a/name"),
+        ] {
+            assert_eq!(strip_bytes(Path::new(path)), Path::new(expected));
+        }
+    }
 }

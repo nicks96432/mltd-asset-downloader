@@ -24,7 +24,7 @@ jobs:
           toolchain: nightly
 
       - name: Install cargo-binstall
-        uses: cargo-bins/cargo-binstall@main
+        uses: cargo-bins/cargo-binstall@v1.31.0
 
       - name: Install cargo check tools
         run: cargo binstall --no-confirm --force cargo-deny cargo-udeps

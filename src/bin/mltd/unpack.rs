@@ -14,11 +14,11 @@ use crate::util::glob_files;
 /// Library used to read Unity asset bundles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Backend {
-    /// External `AssetRipper` process
+    /// External `AssetRipper` process (deprecated; will be removed in v4.0)
     #[cfg(feature = "asset-ripper")]
     AssetRipper,
 
-    /// Built-in pure Rust parser (experimental)
+    /// Built-in pure Rust parser
     #[cfg(feature = "rabex")]
     Rabex,
 }
@@ -41,7 +41,7 @@ pub struct UnpackerArgs {
     pub backend: Backend,
 
     /// The input files, supports glob patterns
-    #[arg(value_name = "PATH", num_args = 1..)]
+    #[arg(value_name = "PATH", num_args = 1.., required = true)]
     pub input_paths: Vec<String>,
 
     /// The output directory
@@ -68,7 +68,7 @@ pub struct UnpackerArgs {
     #[arg(default_value_t = std::thread::available_parallelism().unwrap_or_else(|_|1.try_into().unwrap()))]
     pub parallel: NonZeroUsize,
 
-    /// The path to the asset ripper executable
+    /// The path to the asset ripper executable (deprecated; will be removed in v4.0)
     #[cfg(feature = "asset-ripper")]
     #[arg(long, value_name = "PATH", display_order = 3)]
     #[arg(default_value_os_t = default_asset_ripper_path())]
@@ -80,6 +80,9 @@ fn parse_image_format(s: &str) -> Result<image::ImageFormat> {
     let Some(image_format) = image::ImageFormat::from_extension(s) else {
         return Err(anyhow!("invalid image format: {}", s));
     };
+    if !image_format.writing_enabled() {
+        return Err(anyhow!("this build cannot write images in the format: {}", s));
+    }
 
     Ok(image_format)
 }
@@ -114,19 +117,23 @@ impl From<&UnpackerArgs> for Options {
 }
 
 pub fn unpack_files(args: &UnpackerArgs) -> Result<()> {
-    let files = glob_files(&args.input_paths);
+    let files = glob_files(&args.input_paths)?.into_iter();
 
     let options = Options::from(args);
 
     let failures = match args.backend {
         #[cfg(feature = "asset-ripper")]
         Backend::AssetRipper => {
+            tracing::warn!(
+                "the `asset-ripper` backend is deprecated and will be removed in v4.0; use the default `rabex` backend instead"
+            );
             tracing::debug!(
                 parallel = args.parallel,
                 asset_ripper_path = %args.asset_ripper_path.display(),
                 "creating AssetRippers"
             );
 
+            #[allow(deprecated)]
             let rippers =
                 mltd::unity::AssetRipper::pool(&args.asset_ripper_path, args.parallel.get())?;
             unpack_all(rippers, files, &options)
