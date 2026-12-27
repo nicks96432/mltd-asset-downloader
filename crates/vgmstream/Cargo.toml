@@ -8,7 +8,7 @@ license.workspace = true
 
 [dependencies]
 bitflags = "2.13.2"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 vgmstream-sys = { path = "../vgmstream-sys" }
 
 [dev-dependencies]

@@ -118,7 +118,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", optional = true }
 tempfile = { version = "3.27.0", optional = true }
 texture2ddecoder = { version = "0.1.2", optional = true }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "process", "rt-multi-thread"], optional = true }
 tokio-util = { version = "0.7.20", features = ["compat"], optional = true }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
@@ -135,8 +135,8 @@ tokio-test = "0.4.6"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "fmt", "smallvec", "std"] }
 
 [build-dependencies]
-vergen = { version = "10.2.0", features = ["cargo", "emit_and_set", "rustc"] }
-vergen-gitcl = "10.2.0"
+vergen = { version = "10.2.1", features = ["cargo", "emit_and_set", "rustc"] }
+vergen-gitcl = "10.2.1"
 
 [lints.cargo]
 non_snake_case_features = "allow"
