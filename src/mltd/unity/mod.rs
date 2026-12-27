@@ -5,6 +5,13 @@
 //! bundle at a time, and the bundle is unloaded when it is dropped.
 
 #[cfg(feature = "asset-ripper")]
+#[cfg_attr(
+    not(test),
+    deprecated(
+        since = "3.0.0",
+        note = "the AssetRipper backend is deprecated and will be removed in v4.0; use `RabexExtractor` instead"
+    )
+)]
 pub mod asset_ripper;
 mod error;
 mod float;
@@ -17,6 +24,11 @@ use std::fmt::{Display, Formatter};
 use std::path::Path;
 
 #[cfg(feature = "asset-ripper")]
+#[allow(deprecated)]
+#[deprecated(
+    since = "3.0.0",
+    note = "the AssetRipper backend is deprecated and will be removed in v4.0; use `RabexExtractor` instead"
+)]
 pub use asset_ripper::AssetRipper;
 use image::DynamicImage;
 #[cfg(feature = "rabex")]

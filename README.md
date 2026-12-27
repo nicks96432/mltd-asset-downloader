@@ -56,7 +56,7 @@ Options:
       build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases).
     - On MacOS, use `brew install ffmpeg`.
 3. Download [AssetRipper](https://github.com/AssetRipper/AssetRipper) to extract
-   assets in case it cannot extract files successfully (optional)
+   assets in case it cannot extract files successfully (deprecated — will be removed in v4.0)
     - decompress the zip file and rename the folder to `./AssetRipper`.
     - you can also specify the path via the `--asset-ripper-path` option.
 

@@ -52,7 +52,7 @@ Commands:
       `winget install BtbN.FFmpeg.LGPL.Shared.9.0` 。用 `winget search ffmpeg` 可以查看更多選擇
     - Linux 發行版如果沒有 FFmpeg 9.x，可以從 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 下載 `shared` 版
     - MacOS 可以用 `brew install ffmpeg` 安裝
-3. 如果拆包失敗，可下載 [AssetRipper](https://github.com/AssetRipper/AssetRipper)
+3. 如果拆包失敗，可下載 [AssetRipper](https://github.com/AssetRipper/AssetRipper)（已棄用，將於 v4.0 移除）
     - 解壓縮後重新命名為 `./AssetRipper`
     - 或是用 `--asset-ripper-path` 指定執行檔路徑
 

@@ -78,6 +78,10 @@ pub enum ErrorKind {
 
     /// An external process failed to start or exited unexpectedly.
     #[cfg(feature = "asset-ripper")]
+    #[deprecated(
+        since = "3.0.0",
+        note = "only used by the deprecated AssetRipper backend and will be removed in v4.0"
+    )]
     Process,
 
     /// A Unity asset bundle is invalid, or an asset in it cannot be read.
@@ -116,6 +120,7 @@ impl From<&Repr> for ErrorKind {
             Repr::UnsafePath(_) => Self::UnsafePath,
 
             #[cfg(feature = "asset-ripper")]
+            #[allow(deprecated)]
             Repr::Process(_) => Self::Process,
 
             #[cfg(any(feature = "rabex", feature = "asset-ripper"))]

@@ -1,5 +1,7 @@
 //! Asset Ripper client.
 
+#![allow(deprecated)]
+
 use std::cell::OnceCell;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -24,6 +26,10 @@ use crate::util::HashMap;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Asset Ripper client.
+#[deprecated(
+    since = "3.0.0",
+    note = "the AssetRipper backend is deprecated and will be removed in v4.0; use `RabexExtractor` instead"
+)]
 #[derive(Debug)]
 pub struct AssetRipper {
     /// Base URL of Asset Ripper.
@@ -437,6 +443,10 @@ impl Extractor for AssetRipper {
 ///
 /// Asset Ripper cannot load new files after loading any files, so it is reset when the bundle
 /// is dropped.
+#[deprecated(
+    since = "3.0.0",
+    note = "the AssetRipper backend is deprecated and will be removed in v4.0; use `RabexExtractor` instead"
+)]
 pub struct AssetRipperBundle<'a> {
     ripper: &'a AssetRipper,
 
