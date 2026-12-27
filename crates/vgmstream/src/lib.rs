@@ -92,7 +92,7 @@ bitflags! {
 
     /// The `channel_layout_t` type in vgmstream.
     ///
-    /// Typical mappings that metas may use to set channel_layout (but plugin must actually use it)
+    /// Typical mappings that metas may use to set `channel_layout` (but plugin must actually use it)
     /// (in order, so 3ch file could be mapped to FL FR FC or FL FR LFE but not LFE FL FR)
     /// Not too sure about names but no clear standards.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
