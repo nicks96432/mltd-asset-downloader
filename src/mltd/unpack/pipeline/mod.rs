@@ -14,6 +14,7 @@
 //! - with the `decode-audio` feature, audio assets are decoded after all the files of the bundle
 //!   are written, unless `Options::decode_audio` is `false`
 
+mod output;
 mod text;
 mod texture;
 
@@ -25,6 +26,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::ImageFormat;
 
+use self::output::Outputs;
 use self::texture::StripGroups;
 #[cfg(feature = "decode-audio")]
 pub use crate::decode::audio::{AudioOptions, decode as decode_audio};
@@ -143,10 +145,11 @@ where
 
     let files = Mutex::new(files);
     let failures = Mutex::new(Vec::new());
+    let outputs = Outputs::default();
 
     std::thread::scope(|scope| {
         for mut extractor in extractors {
-            let (files, failures) = (&files, &failures);
+            let (files, failures, outputs) = (&files, &failures, &outputs);
 
             scope.spawn(move || {
                 loop {
@@ -155,7 +158,7 @@ where
 
                     // malformed bundles can cause a panic in the parser
                     let result = catch_unwind(AssertUnwindSafe(|| {
-                        unpack_file(&mut extractor, &path, options)
+                        unpack_file_to(outputs, &mut extractor, &path, options)
                     }))
                     .unwrap_or_else(|payload| {
                         Err(UnityError::Panicked(panic_message(payload.as_ref())).into())
@@ -199,6 +202,19 @@ pub fn unpack_file<E>(extractor: &mut E, path: &Path, options: &Options) -> Resu
 where
     E: Extractor,
 {
+    unpack_file_to(&Outputs::default(), extractor, path, options)
+}
+
+/// Same as [`unpack_file`], but `outputs` has the files that were already written in this run.
+fn unpack_file_to<E>(
+    outputs: &Outputs,
+    extractor: &mut E,
+    path: &Path,
+    options: &Options,
+) -> Result<()>
+where
+    E: Extractor,
+{
     // the files are unpacked in parallel, so the span tells which file a message is about
     let span = tracing::info_span!("unpack_file", input = %path.display());
     let _entered = span.enter();
@@ -206,6 +222,7 @@ where
     tracing::debug!("loading file");
     let bundle = extractor.load(path)?;
 
+    let source = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut audio_paths = BTreeSet::new();
     let mut first_error = None;
     let strips = texture::strip_groups(&bundle);
@@ -226,7 +243,7 @@ where
             }
         }
 
-        match unpack_object(&bundle, object, options, &strips) {
+        match unpack_object(outputs, &source, &bundle, object, options, &strips) {
             Ok(audio_path) => audio_paths.extend(audio_path),
             Err(e) => {
                 tracing::warn!(name = object.name, class = %object.class, error = ?e, "failed to unpack asset");
@@ -260,10 +277,12 @@ where
     first_error.map_or(Ok(()), Err)
 }
 
-/// Unpacks a text asset or a texture of the bundle.
+/// Unpacks a text asset or a texture of the bundle from `source`.
 ///
 /// Returns the output path if it's an audio file.
 fn unpack_object(
+    outputs: &Outputs,
+    source: &str,
     bundle: &impl Bundle,
     object: &Object,
     options: &Options,
@@ -287,10 +306,11 @@ fn unpack_object(
     std::fs::create_dir_all(output_dir)
         .map_err(|e| Repr::io("create directory", Some(output_dir), e))?;
 
+    let write = |path: &Path, data: &[u8]| outputs.write(path, source, data);
     if object.class == Class::TextAsset {
-        return text::extract(bundle, object, &output_path, options.decrypts_text());
+        return text::extract(bundle, object, &output_path, options.decrypts_text(), write);
     }
-    texture::extract(bundle, object, output_dir, options.image_format, strips)?;
+    texture::extract(bundle, object, output_dir, options.image_format, strips, write)?;
 
     Ok(None)
 }

@@ -1,8 +1,7 @@
 //! Unpacks `Texture2D` and `Sprite`.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Cursor;
 use std::path::Path;
 
 use image::{DynamicImage, GenericImageView, ImageFormat};
@@ -37,7 +36,7 @@ pub(super) fn strip_groups(bundle: &impl Bundle) -> StripGroups<'_> {
 }
 
 /// Writes the images of a [`Class::Texture2D`] to `output_dir`, which are named after the
-/// texture and numbered.
+/// texture and numbered. The files are written with `write`.
 ///
 /// If the texture is a strip of an four-panel comic in `strips`, the whole image is written
 /// named after the image.
@@ -47,12 +46,13 @@ pub(super) fn extract(
     output_dir: &Path,
     format: ImageFormat,
     strips: &StripGroups<'_>,
+    write: impl Fn(&Path, &[u8]) -> std::io::Result<()> + Sync,
 ) -> Result<()> {
     let strip_group = ex4c_name(&texture.name).and_then(|(name, _)| strips.get_key_value(name));
     match strip_group {
         // writes the whole image once for the first texture only
         Some((name, group)) if group[0] == texture => {
-            return extract_strips(bundle, name, group, output_dir, format);
+            return extract_strips(bundle, name, group, output_dir, format, write);
         }
         Some((name, group)) if group.contains(&texture) => {
             tracing::trace!(
@@ -82,17 +82,21 @@ pub(super) fn extract(
         }
         let path = output_dir.join(format!("{}_{}.{}", name, i, format.extensions_str()[0]));
 
-        write_image(&image, &path, format)
+        write_image(&image, &path, format, &write)
     })
 }
 
-fn write_image(image: &DynamicImage, path: &Path, format: ImageFormat) -> Result<()> {
+fn write_image(
+    image: &DynamicImage,
+    path: &Path,
+    format: ImageFormat,
+    write: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<()> {
     tracing::info!(output_path = %path.display(), "writing image");
 
-    let io_error = |e| Repr::io("write image", Some(path), e);
-    let mut file = BufWriter::new(File::create(path).map_err(io_error)?);
-    image.write_to(&mut file, format).map_err(Repr::Image)?;
-    file.flush().map_err(io_error)?;
+    let mut data = Cursor::new(Vec::new());
+    image.write_to(&mut data, format).map_err(Repr::Image)?;
+    write(path, data.get_ref()).map_err(|e| Repr::io("write image", Some(path), e))?;
 
     Ok(())
 }
@@ -104,6 +108,7 @@ fn extract_strips(
     strips: &[&Object],
     output_dir: &Path,
     format: ImageFormat,
+    write: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
 ) -> Result<()> {
     tracing::debug!(image = name, strips = strips.len(), "stacking strips of a four-panel comic");
     let images = strips.iter().map(|strip| bundle.texture(strip)).collect::<Result<Vec<_>>>()?;
@@ -114,7 +119,7 @@ fn extract_strips(
 
     let path = output_dir.join(format!("{name}.{}", format.extensions_str()[0]));
 
-    write_image(&stack_strips(&images), &path, format)
+    write_image(&stack_strips(&images), &path, format, write)
 }
 
 /// Gets the images of a texture, with the puzzle solved if it is one.

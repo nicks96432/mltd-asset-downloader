@@ -145,7 +145,7 @@ pub(crate) fn sanitize_file_name(name: &str) -> String {
 /// Creates an empty temporary file in the directory of `path` with a `suffix`.
 ///
 /// The temporary file is removed when it is dropped.
-#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+#[cfg(any(feature = "decode-audio", feature = "decrypt-text", feature = "unpack"))]
 pub(crate) fn temp_file_for(path: &Path, suffix: &str) -> std::io::Result<tempfile::TempPath> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
 
@@ -160,7 +160,7 @@ pub(crate) fn temp_file_for(path: &Path, suffix: &str) -> std::io::Result<tempfi
 }
 
 /// Moves the temporary file to `path`, and replaces the existing file.
-#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+#[cfg(any(feature = "decode-audio", feature = "decrypt-text", feature = "unpack"))]
 pub(crate) fn persist(mut temp_path: tempfile::TempPath, path: &Path) -> std::io::Result<()> {
     use std::sync::{Mutex, PoisonError};
 
@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+    #[cfg(any(feature = "decode-audio", feature = "decrypt-text", feature = "unpack"))]
     fn test_persist_long_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a".repeat(250));
