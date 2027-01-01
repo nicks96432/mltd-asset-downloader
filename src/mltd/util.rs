@@ -106,7 +106,7 @@ impl<R: AsyncRead> AsyncRead for ProgressReadAdapter<'_, R> {
 /// # Errors
 ///
 /// Returns [`crate::Error`] with [`crate::ErrorKind::UnsafePath`] if `path` is absolute or
-/// contains `..`.
+/// contains `..`, or if it contains `:` on Windows.
 ///
 /// # Example
 ///
@@ -124,7 +124,11 @@ pub fn safe_join(base: &Path, path: &str) -> crate::error::Result<PathBuf> {
     let mut joined = base.to_path_buf();
     for component in Path::new(path).components() {
         match component {
-            Component::Normal(part) => joined.push(part),
+            Component::Normal(part)
+                if !(cfg!(windows) && part.as_encoded_bytes().contains(&b':')) =>
+            {
+                joined.push(part);
+            }
             Component::CurDir => (),
             _ => return Err(Repr::UnsafePath(path.to_owned()).into()),
         }
@@ -198,6 +202,14 @@ mod tests {
         assert!(safe_join(base, "../x").is_err());
         assert!(safe_join(base, "a/../../x").is_err());
         assert!(safe_join(base, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_safe_join_drive() {
+        for path in ["C:/a", "x/C:/a", "x/D:a", "./C:/a", "x/a:b", "x/file:stream"] {
+            assert!(safe_join(Path::new("out"), path).is_err(), "{path}");
+        }
     }
 
     #[test]
