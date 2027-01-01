@@ -19,6 +19,10 @@ const MAX_FILE_NAME_LEN: usize = 255;
 /// Maximum length in bytes of the bundle name that is added to a file name.
 const MAX_BUNDLE_NAME_LEN: usize = 100;
 
+/// Maximum length of a file extension in bytes. The text after the last dot of a name is not an
+/// extension if it is longer.
+const MAX_EXTENSION_LEN: usize = 32;
+
 /// Maximum number of file names to try if the files cannot be written.
 const MAX_ATTEMPTS: usize = 3;
 
@@ -43,10 +47,9 @@ type Files = HashMap<String, Output>;
 
 /// The output for one path.
 enum Output {
-    /// All the assets for the path have the same content.
+    /// All the assets for the path have the same content, and the file is at this path.
     Written {
-        /// Path of the file. This is a different path if the file could not be written to the
-        /// path of the assets.
+        /// Path of the file, whose case can be different from the other paths with the same key.
         path: PathBuf,
 
         /// Hash of the content.
@@ -56,8 +59,9 @@ enum Output {
         bundles: Vec<String>,
     },
 
-    /// The assets for the path have different contents, and their files have other names.
-    Conflict,
+    /// The files of the assets have the names of their bundles, because the assets have different
+    /// contents, or because the file could not be written to this path.
+    Renamed,
 }
 
 fn key(path: &Path) -> String {
@@ -70,20 +74,25 @@ fn truncate(name: &str, max_len: usize) -> &str {
 
 /// Adds the name of the bundle to the file name of `path`, before the extensions.
 ///
-/// `index` is also added if it is not 1. Long names are cut.
+/// `index` is also added if it is not 1. Long names are cut, and dots and spaces at the end are
+/// removed because Windows does not keep them.
 fn with_bundle_name(path: &Path, bundle: &str, index: usize) -> PathBuf {
     let base = strip_bytes(path);
     let bytes = if base == path { "" } else { ".bytes" };
 
-    let stem = base.file_stem().unwrap_or_default().to_string_lossy();
-    let extension =
-        base.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let name = base.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, extension) = match (base.file_stem(), base.extension()) {
+        (Some(stem), Some(extension)) if extension.len() <= MAX_EXTENSION_LEN => {
+            (stem.to_string_lossy(), format!(".{}", extension.to_string_lossy()))
+        }
+        _ => (name, String::new()),
+    };
     let index = if index == 1 { String::new() } else { format!("_{index}") };
 
     let suffix = format!("_{}{index}{extension}{bytes}", truncate(bundle, MAX_BUNDLE_NAME_LEN));
     let stem = truncate(&stem, MAX_FILE_NAME_LEN.saturating_sub(suffix.len()));
 
-    path.with_file_name(format!("{stem}{suffix}"))
+    path.with_file_name(format!("{stem}{suffix}").trim_end_matches(['.', ' ']))
 }
 
 /// Writes the content with `hash` to `path` with the name of the bundle, and returns the new path.
@@ -170,26 +179,28 @@ impl BundleOutputs<'_> {
 
         let mut files = lock(&outputs.files);
         let old_output = match files.get_mut(&key(path)) {
-            None => {
-                let written_path = match persist(&mut temp_path, path) {
-                    Ok(()) => path.to_owned(),
-                    Err(e) => {
-                        tracing::warn!(path = %path.display(), error = ?e, "cannot write the file, adding the name of the bundle");
-                        write_with_bundle_name(&mut files, path, bundle, hash, |new_path| {
-                            persist(&mut temp_path, new_path)
-                        })?
-                    }
-                };
-                let bundles = vec![bundle.to_owned()];
-                files.insert(key(path), Output::Written { path: written_path, hash, bundles });
+            None => match persist(&mut temp_path, path) {
+                Ok(()) => {
+                    let bundles = vec![bundle.to_owned()];
+                    files.insert(
+                        key(path),
+                        Output::Written { path: path.to_owned(), hash, bundles },
+                    );
 
-                return Ok(());
-            }
+                    return Ok(());
+                }
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = ?e, "cannot write the file");
+                    files.insert(key(path), Output::Renamed);
+
+                    Output::Renamed
+                }
+            },
             Some(Output::Written { hash: written_hash, bundles, .. }) if *written_hash == hash => {
                 bundles.push(bundle.to_owned());
                 return Ok(());
             }
-            Some(output) => std::mem::replace(output, Output::Conflict),
+            Some(output) => std::mem::replace(output, Output::Renamed),
         };
 
         // adds the names of the bundles to the file that was written first
@@ -206,8 +217,7 @@ impl BundleOutputs<'_> {
                     copied = false;
                 }
             }
-            // the file already has the name of a bundle if it could not be written to `path`
-            if copied && key(&old_path) == key(path) {
+            if copied {
                 replaced_file = Some(old_path);
             }
         }
@@ -218,7 +228,7 @@ impl BundleOutputs<'_> {
         tracing::warn!(
             path = %path.display(),
             output_path = %new_path.display(),
-            "different assets have the same path, adding the name of the bundle"
+            "the path is used by another file, adding the name of the bundle"
         );
 
         // this file has copies now, so nothing is lost if another program keeps it open
@@ -233,23 +243,31 @@ impl BundleOutputs<'_> {
 
     /// Writes `data` to `path`, and replaces the file of another asset with the same path.
     ///
-    /// Use this only if other files refer to the file by its name.
+    /// The file is complete when it appears at its path. Use this only if other files refer to the
+    /// file by its name.
     pub(super) fn write_with_fixed_name(self, path: &Path, data: &[u8]) -> Result<()> {
         let Self { outputs, bundle } = self;
 
         let hash = outputs.hasher.hash_one(data);
-        let bundles = vec![bundle.to_owned()];
-        let output = Output::Written { path: path.to_owned(), hash, bundles };
-        let old_output = lock(&outputs.files).insert(key(path), output);
+        let mut temp_path = temp_file_for(path, ".part")?;
+        std::fs::write(&temp_path, data)?;
 
-        let replaces_other = old_output.is_some_and(
-            |old| !matches!(old, Output::Written { hash: old_hash, .. } if old_hash == hash),
-        );
-        if replaces_other {
-            tracing::warn!(path = %path.display(), "different assets have the same path, replacing the file");
+        let mut files = lock(&outputs.files);
+        if let Some(Output::Written { hash: written_hash, bundles, .. }) = files.get_mut(&key(path))
+            && *written_hash == hash
+        {
+            bundles.push(bundle.to_owned());
+            return Ok(());
         }
 
-        std::fs::write(path, data)
+        persist(&mut temp_path, path)?;
+        let bundles = vec![bundle.to_owned()];
+        let output = Output::Written { path: path.to_owned(), hash, bundles };
+        if files.insert(key(path), output).is_some() {
+            tracing::warn!(path = %path.display(), "different assets have the same path, replaced the file");
+        }
+
+        Ok(())
     }
 }
 
@@ -376,21 +394,76 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(windows)]
+    fn test_fixed_name_keeps_file_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.acb");
+        let outputs = Outputs::default();
+        outputs.for_bundle("x").write_with_fixed_name(&path, b"1").unwrap();
+
+        let file = open_without_sharing(&path);
+        // the same content does not need a new file
+        outputs.for_bundle("y").write_with_fixed_name(&path, b"1").unwrap();
+        assert!(outputs.for_bundle("z").write_with_fixed_name(&path, b"2").is_err());
+        drop(file);
+        assert_eq!(read_all(dir.path()), expected(&[("a.acb", "1")]));
+
+        // the failed file is not recorded as written
+        outputs.for_bundle("z").write_with_fixed_name(&path, b"2").unwrap();
+        assert_eq!(read_all(dir.path()), expected(&[("a.acb", "2")]));
+    }
+
+    /// Opens a file like a program that lets other programs read and write it, but not replace it.
+    #[cfg(windows)]
+    fn open_without_sharing(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_open_file_and_added_name_is_path_of_other_asset() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), "old").unwrap();
+        let _file = open_without_sharing(&dir.path().join("a.png"));
+
+        let outputs = Outputs::default();
+        for (bundle, name, data) in [
+            ("x", "a.png", "1"),
+            ("z", "a.png", "1"),
+            // replaces the file of x
+            ("w", "a_x.png", "3"),
+            ("y", "a.png", "2"),
+        ] {
+            outputs.for_bundle(bundle).write(&dir.path().join(name), data.as_bytes()).unwrap();
+        }
+
+        let files = [
+            ("a.png", "old"),
+            ("a_x_w.png", "3"),
+            ("a_x_x.png", "1"),
+            ("a_y.png", "2"),
+            ("a_z.png", "1"),
+        ];
+        assert_eq!(read_all(dir.path()), expected(&files));
+    }
+
     /// Writes to `a.png` from the bundles `x`, `y` and `z` while another program keeps the file
     /// `name` of an earlier run open.
     #[cfg(windows)]
     fn write_all_with_open_file(name: &str) -> BTreeMap<String, String> {
-        use std::os::windows::fs::OpenOptionsExt;
-
-        const FILE_SHARE_READ: u32 = 1;
-
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(name), "old").unwrap();
-        let _file = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(dir.path().join(name))
-            .unwrap();
+        let _file = open_without_sharing(&dir.path().join(name));
 
         let outputs = Outputs::default();
         for (bundle, data) in [("x", "1"), ("y", "2"), ("z", "1")] {
@@ -432,6 +505,35 @@ mod tests {
             ("a/b", 1, "a/b_x"),
         ] {
             assert_eq!(with_bundle_name(Path::new(path), "x", index), Path::new(expected));
+        }
+    }
+
+    #[test]
+    fn test_with_bundle_name_length_and_end() {
+        let (long, bundle) = ("a".repeat(250), "b".repeat(240));
+        for name in [
+            long.clone(),
+            format!("{long}.png"),
+            format!("a.{long}"),
+            format!("a.{long}.bytes"),
+            format!("a.{}", "あ".repeat(80)),
+        ] {
+            for index in [1, 2, usize::MAX] {
+                let path = with_bundle_name(Path::new(&name), &bundle, index);
+                let len = path.as_os_str().len();
+                assert!(len <= MAX_FILE_NAME_LEN, "{len} bytes: {}", path.display());
+                assert!(path.to_string_lossy().contains("_bbb"), "{}", path.display());
+            }
+        }
+
+        // Windows removes dots and spaces at the end of a file name
+        let bundle = format!("{}. .", "b".repeat(MAX_BUNDLE_NAME_LEN - 2));
+        for (name, bundle, expected) in [
+            ("a", "x. ", "a_x".to_owned()),
+            ("a.", "x", "a_x".to_owned()),
+            ("a", &bundle, format!("a_{}", "b".repeat(MAX_BUNDLE_NAME_LEN - 2))),
+        ] {
+            assert_eq!(with_bundle_name(Path::new(name), bundle, 1), Path::new(&expected));
         }
     }
 }
