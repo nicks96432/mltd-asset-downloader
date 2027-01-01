@@ -96,3 +96,6 @@ runs:
         rustup default "$TOOLCHAIN"
 
     - uses: Swatinem/rust-cache@v2.9.3
+      with:
+        # objects from another OS version can need a newer glibc
+        env-vars: ImageOS

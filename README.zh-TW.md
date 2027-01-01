@@ -42,7 +42,7 @@ Commands:
 
 ## 下載
 
-1. 下載主程式
+1. 下載主程式（Linux 需要 glibc 2.39 以上）
     - [Github 最新版本](https://github.com/nicks96432/mltd-asset-downloader/releases/latest)
     - [main 自動編譯版](https://nightly.link/nicks96432/mltd-asset-downloader/workflows/build.yaml/main)
 2. 安裝 FFmpeg 9.x 共享函式庫版
