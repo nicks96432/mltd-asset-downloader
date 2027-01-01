@@ -160,8 +160,10 @@ pub(crate) fn temp_file_for(path: &Path, suffix: &str) -> std::io::Result<tempfi
 }
 
 /// Moves the temporary file to `path`, and replaces the existing file.
+///
+/// The temporary file stays if this fails, so the caller can try another path.
 #[cfg(any(feature = "decode-audio", feature = "decrypt-text", feature = "unpack"))]
-pub(crate) fn persist(mut temp_path: tempfile::TempPath, path: &Path) -> std::io::Result<()> {
+pub(crate) fn persist(temp_path: &mut tempfile::TempPath, path: &Path) -> std::io::Result<()> {
     use std::sync::{Mutex, PoisonError};
 
     // Windows denies access if two threads replace the same file at the same time
@@ -169,7 +171,7 @@ pub(crate) fn persist(mut temp_path: tempfile::TempPath, path: &Path) -> std::io
     let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
     // `TempPath::persist` fails on Windows if the path has 260 characters or more
-    std::fs::rename(&temp_path, path)?;
+    std::fs::rename(&*temp_path, path)?;
     temp_path.disable_cleanup(true);
 
     Ok(())
@@ -223,9 +225,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a".repeat(250));
         for data in ["old", "new"] {
-            let temp_path = temp_file_for(&path, ".part").unwrap();
+            let mut temp_path = temp_file_for(&path, ".part").unwrap();
             std::fs::write(&temp_path, data).unwrap();
-            persist(temp_path, &path).unwrap();
+            persist(&mut temp_path, &path).unwrap();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

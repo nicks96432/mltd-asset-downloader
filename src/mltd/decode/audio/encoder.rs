@@ -652,8 +652,8 @@ impl<'a> Encoder<'a> {
         let Self { output, output_path, destination, .. } = self;
         // close the file before renaming it
         drop(output);
-        if let Destination::File(temp_path) = destination {
-            persist(temp_path, &output_path)
+        if let Destination::File(mut temp_path) = destination {
+            persist(&mut temp_path, &output_path)
                 .map_err(|e| Repr::io("write audio", Some(&output_path), e))?;
         }
 

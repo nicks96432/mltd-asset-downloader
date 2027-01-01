@@ -4,7 +4,10 @@
 //! before bundled, under the output directory:
 //!
 //! - text assets are written as is, with the `.bytes` extension removed
-//! - textures are written as images, with the puzzles solved
+//! - textures are written as images, with the puzzles solved, and empty textures are skipped
+//!
+//! If different images or texts have the same path, the name of the bundle is added to their file
+//! names. Audio assets keep their file names, and the last one replaces the others.
 //!
 //! The following steps are also done if their features are enabled, unless they are disabled by
 //! the options:
@@ -26,7 +29,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::ImageFormat;
 
-use self::output::Outputs;
+use self::output::{BundleOutputs, Outputs};
 use self::texture::StripGroups;
 #[cfg(feature = "decode-audio")]
 pub use crate::decode::audio::{AudioOptions, decode as decode_audio};
@@ -222,7 +225,8 @@ where
     tracing::debug!("loading file");
     let bundle = extractor.load(path)?;
 
-    let source = path.file_stem().unwrap_or_default().to_string_lossy();
+    let bundle_name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let outputs = outputs.for_bundle(&bundle_name);
     let mut audio_paths = BTreeSet::new();
     let mut first_error = None;
     let strips = texture::strip_groups(&bundle);
@@ -243,7 +247,7 @@ where
             }
         }
 
-        match unpack_object(outputs, &source, &bundle, object, options, &strips) {
+        match unpack_object(outputs, &bundle, object, options, &strips) {
             Ok(audio_path) => audio_paths.extend(audio_path),
             Err(e) => {
                 tracing::warn!(name = object.name, class = %object.class, error = ?e, "failed to unpack asset");
@@ -277,12 +281,11 @@ where
     first_error.map_or(Ok(()), Err)
 }
 
-/// Unpacks a text asset or a texture of the bundle from `source`.
+/// Unpacks a text asset or a texture of the bundle.
 ///
 /// Returns the output path if it's an audio file.
 fn unpack_object(
-    outputs: &Outputs,
-    source: &str,
+    outputs: BundleOutputs<'_>,
     bundle: &impl Bundle,
     object: &Object,
     options: &Options,
@@ -306,11 +309,10 @@ fn unpack_object(
     std::fs::create_dir_all(output_dir)
         .map_err(|e| Repr::io("create directory", Some(output_dir), e))?;
 
-    let write = |path: &Path, data: &[u8]| outputs.write(path, source, data);
     if object.class == Class::TextAsset {
-        return text::extract(bundle, object, &output_path, options.decrypts_text(), write);
+        return text::extract(bundle, object, &output_path, options.decrypts_text(), outputs);
     }
-    texture::extract(bundle, object, output_dir, options.image_format, strips, write)?;
+    texture::extract(bundle, object, output_dir, options.image_format, strips, outputs)?;
 
     Ok(None)
 }
