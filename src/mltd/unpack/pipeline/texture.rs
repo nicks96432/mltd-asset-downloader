@@ -9,7 +9,7 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 
 use super::output::BundleOutputs;
 use crate::error::{Repr, Result};
-use crate::unity::{Bundle, Class, Object, Rect};
+use crate::unity::{Bundle, Class, Object, Rect, Sprite};
 use crate::unpack::puzzle::{ex4c_name, solve_puzzle, stack_strips};
 use crate::util::sanitize_file_name;
 
@@ -39,6 +39,8 @@ pub(super) fn strip_groups(bundle: &impl Bundle) -> StripGroups<'_> {
 /// Writes the images of a [`Class::Texture2D`] to `output_dir` in `outputs`, which are named after
 /// the texture and numbered.
 ///
+/// `sprites` are the sprites of the bundle, which can belong to other textures.
+///
 /// If the texture is a strip of an four-panel comic in `strips`, the whole image is written
 /// named after the image.
 pub(super) fn extract(
@@ -47,6 +49,7 @@ pub(super) fn extract(
     output_dir: &Path,
     format: ImageFormat,
     strips: &StripGroups<'_>,
+    sprites: &[(&Object, Sprite)],
     outputs: BundleOutputs<'_>,
 ) -> Result<()> {
     let strip_group = ex4c_name(&texture.name).and_then(|(name, _)| strips.get_key_value(name));
@@ -66,8 +69,6 @@ pub(super) fn extract(
         _ => (),
     }
 
-    // Texture2D requires all relavent Sprites to be extracted
-    let sprites = bundle.objects().iter().filter(|o| o.class == Class::Sprite);
     let images = solve(bundle, texture, sprites)?;
 
     // rayon workers do not inherit the span of the caller
@@ -124,16 +125,15 @@ fn extract_strips(
 }
 
 /// Gets the images of a texture, with the puzzle solved if it is one.
-fn solve<'a>(
+fn solve(
     bundle: &impl Bundle,
     texture: &Object,
-    sprites: impl Iterator<Item = &'a Object>,
+    sprites: &[(&Object, Sprite)],
 ) -> Result<Vec<DynamicImage>> {
     let image = bundle.texture(texture)?;
 
     let mut rects = Vec::new();
-    for object in sprites {
-        let sprite = bundle.sprite(object)?;
+    for (object, sprite) in sprites {
         if sprite.texture_id != texture.path_id {
             continue;
         }

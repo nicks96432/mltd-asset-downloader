@@ -34,7 +34,7 @@ use self::texture::StripGroups;
 #[cfg(feature = "decode-audio")]
 pub use crate::decode::audio::{AudioOptions, decode as decode_audio};
 use crate::error::{Error, Repr, Result};
-use crate::unity::{Bundle, Class, Error as UnityError, Extractor, Object};
+use crate::unity::{Bundle, Class, Error as UnityError, Extractor, Object, Sprite};
 use crate::util::safe_join;
 
 /// Options of the unpacking.
@@ -116,6 +116,14 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic".to_owned())
 }
 
+/// Runs `f`, and returns an error if it panics.
+///
+/// Malformed bundles can cause a panic in the parser.
+fn catch_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(f))
+        .unwrap_or_else(|payload| Err(UnityError::Panicked(panic_message(payload.as_ref())).into()))
+}
+
 /// Unpacks the files with the given extractors, each of them handles one file at a time.
 ///
 /// Returns the files that failed to unpack, with the reasons.
@@ -159,14 +167,8 @@ where
                     let next = lock(files).next();
                     let Some(path) = next else { break };
 
-                    // malformed bundles can cause a panic in the parser
-                    let result = catch_unwind(AssertUnwindSafe(|| {
-                        unpack_file_to(outputs, &mut extractor, &path, options)
-                    }))
-                    .unwrap_or_else(|payload| {
-                        Err(UnityError::Panicked(panic_message(payload.as_ref())).into())
-                    });
-
+                    let result =
+                        catch_panic(|| unpack_file_to(outputs, &mut extractor, &path, options));
                     if let Err(e) = result {
                         let input_path = path.display();
                         tracing::warn!(%input_path, error = ?e, "failed to unpack file");
@@ -230,6 +232,7 @@ where
     let mut audio_paths = BTreeSet::new();
     let mut first_error = None;
     let strips = texture::strip_groups(&bundle);
+    let sprites = read_sprites(&bundle, &mut first_error);
     tracing::debug!(objects = bundle.objects().len(), strip_groups = strips.len(), "loaded file");
 
     for object in bundle.objects() {
@@ -247,7 +250,9 @@ where
             }
         }
 
-        match unpack_object(outputs, &bundle, object, options, &strips) {
+        let result =
+            catch_panic(|| unpack_object(outputs, &bundle, object, options, &strips, &sprites));
+        match result {
             Ok(audio_path) => audio_paths.extend(audio_path),
             Err(e) => {
                 tracing::warn!(name = object.name, class = %object.class, error = ?e, "failed to unpack asset");
@@ -266,10 +271,12 @@ where
         tracing::debug!(count = audio_paths.len(), "decoding audio files");
 
         for audio_path in audio_paths {
-            let result = audio_path
-                .parent()
-                .ok_or_else(|| Repr::UnsafePath(audio_path.display().to_string()).into())
-                .and_then(|output_dir| decode_audio(&audio_path, output_dir, &options.audio));
+            let result = catch_panic(|| {
+                let output_dir = audio_path
+                    .parent()
+                    .ok_or_else(|| Repr::UnsafePath(audio_path.display().to_string()))?;
+                decode_audio(&audio_path, output_dir, &options.audio)
+            });
 
             if let Err(e) = result {
                 tracing::warn!(path = %audio_path.display(), error = ?e, "failed to decode audio");
@@ -281,6 +288,32 @@ where
     first_error.map_or(Ok(()), Err)
 }
 
+/// Reads the sprites of the bundle, if it has textures that they can belong to.
+///
+/// Sprites that cannot be read are skipped, so that the textures are still unpacked. The first
+/// error is stored in `first_error`.
+fn read_sprites<'a>(
+    bundle: &'a impl Bundle,
+    first_error: &mut Option<Error>,
+) -> Vec<(&'a Object, Sprite)> {
+    if !bundle.objects().iter().any(|o| o.class == Class::Texture2D) {
+        return Vec::new();
+    }
+
+    let mut sprites = Vec::new();
+    for object in bundle.objects().iter().filter(|o| o.class == Class::Sprite) {
+        match catch_panic(|| bundle.sprite(object)) {
+            Ok(sprite) => sprites.push((object, sprite)),
+            Err(e) => {
+                tracing::warn!(name = object.name, error = ?e, "failed to read sprite");
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+
+    sprites
+}
+
 /// Unpacks a text asset or a texture of the bundle.
 ///
 /// Returns the output path if it's an audio file.
@@ -290,6 +323,7 @@ fn unpack_object(
     object: &Object,
     options: &Options,
     strips: &StripGroups<'_>,
+    sprites: &[(&Object, Sprite)],
 ) -> Result<Option<PathBuf>> {
     let Some(orig_path) = object.orig_path.as_deref() else {
         tracing::warn!(name = object.name, class = %object.class, "asset has no original path");
@@ -312,7 +346,7 @@ fn unpack_object(
     if object.class == Class::TextAsset {
         return text::extract(bundle, object, &output_path, options.decrypts_text(), outputs);
     }
-    texture::extract(bundle, object, output_dir, options.image_format, strips, outputs)?;
+    texture::extract(bundle, object, output_dir, options.image_format, strips, sprites, outputs)?;
 
     Ok(None)
 }
@@ -325,15 +359,18 @@ mod tests {
 
     use super::{Options, unpack_all, unpack_file};
     use crate::ErrorKind;
-    use crate::error::Result;
+    use crate::error::{Repr, Result};
     use crate::unity::{Bundle, Class, Extractor, Object, RabexExtractor, Sprite};
     use crate::util::init_test_logger;
 
-    /// An extractor whose bundles have one texture with the given name, and which panics if the
-    /// name of the file is `panic`.
+    /// An extractor whose bundles have the sprites `bad` and `panic`, the texture `panic`, and a
+    /// texture with the given name. The objects `bad` and `panic` cannot be read.
+    ///
+    /// It panics if the name of the file is `panic`. The bundles have only the last texture if the
+    /// name of the file is `image`.
     struct FakeExtractor(&'static str);
 
-    struct FakeBundle([Object; 1]);
+    struct FakeBundle(Vec<Object>);
 
     impl Extractor for FakeExtractor {
         type Bundle<'a> = FakeBundle;
@@ -341,8 +378,21 @@ mod tests {
         fn load(&mut self, path: &Path) -> Result<FakeBundle> {
             assert!(!path.ends_with("panic"), "malformed bundle");
 
-            let orig_path = Some("assets/image.png".to_owned());
-            Ok(FakeBundle([Object::new(0, 1, Class::Texture2D, self.0.to_owned(), orig_path)]))
+            let object = |path_id, class, name: &str| {
+                let orig_path = Some("assets/image.png".to_owned());
+                Object::new(0, path_id, class, name.to_owned(), orig_path)
+            };
+            let mut objects = vec![
+                object(1, Class::Sprite, "bad"),
+                object(2, Class::Sprite, "panic"),
+                object(3, Class::Texture2D, "panic"),
+                object(4, Class::Texture2D, self.0),
+            ];
+            if path.ends_with("image") {
+                objects.drain(..3);
+            }
+
+            Ok(FakeBundle(objects))
         }
     }
 
@@ -355,12 +405,16 @@ mod tests {
             unreachable!()
         }
 
-        fn texture(&self, _: &Object) -> Result<DynamicImage> {
+        fn texture(&self, object: &Object) -> Result<DynamicImage> {
+            assert_ne!(object.name, "panic", "malformed texture");
+
             Ok(DynamicImage::new_rgb8(1, 1))
         }
 
-        fn sprite(&self, _: &Object) -> Result<Sprite> {
-            unreachable!()
+        fn sprite(&self, object: &Object) -> Result<Sprite> {
+            assert_ne!(object.name, "panic", "malformed sprite");
+
+            Err(Repr::UnsafePath(object.name.clone()).into())
         }
     }
 
@@ -375,6 +429,18 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].0, Path::new("panic"));
         assert!(format!("{:?}", failures[0].1).contains("malformed bundle"));
+        assert!(dir.path().join("assets/image_0.png").is_file());
+    }
+
+    #[test]
+    fn test_unpack_file_continues_after_bad_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options::new(dir.path());
+
+        let error = unpack_file(&mut FakeExtractor("image"), Path::new("objects"), &options);
+
+        // the first error is returned
+        assert_eq!(error.unwrap_err().kind(), ErrorKind::UnsafePath);
         assert!(dir.path().join("assets/image_0.png").is_file());
     }
 
