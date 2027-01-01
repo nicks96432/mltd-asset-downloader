@@ -271,6 +271,20 @@ mod tests {
     }
 
     #[test]
+    fn test_decode_long_path() {
+        let dir = TestDir::new(&format!("{0}/{0}/test.acb", "a".repeat(150)));
+        std::fs::create_dir_all(dir.input.parent().unwrap()).unwrap();
+        let awb_path = dir.input.with_extension("awb");
+        std::fs::write(&dir.input, acb(&awb(&[tone(220)]))).unwrap();
+        std::fs::write(&awb_path, awb(&[tone(330)])).unwrap();
+
+        for path in [&dir.input, &awb_path] {
+            decode(path, &dir.output, &AudioOptions::default()).unwrap();
+        }
+        assert_eq!(dir.output_names(), ["test_1.wav", "test_1_awb.wav"]);
+    }
+
+    #[test]
     fn test_decode_acb_without_audio() {
         let dir = TestDir::new("test.acb");
         std::fs::write(&dir.input, acb(&[])).unwrap();
