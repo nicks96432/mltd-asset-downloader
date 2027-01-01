@@ -63,6 +63,11 @@ fn build(vgmstream_path: &Path, target_os: &str, wasi_sysroot: Option<&Path>) {
         config.cflag("/MP");
     }
 
+    if target_os == "windows" {
+        // make vgmstream read UTF-8 paths in unicode
+        config.cflag("-DVGM_STDIO_UNICODE").cflag("-DWIN32");
+    }
+
     if let Some(sysroot) = wasi_sysroot {
         let toolchain = Path::new(env!("CARGO_MANIFEST_DIR")).join("wasi.cmake");
         println!("cargo:rerun-if-changed={}", toolchain.display());
