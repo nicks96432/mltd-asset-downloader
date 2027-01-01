@@ -42,7 +42,7 @@ Options:
 
 ## Get Started
 
-1. Download executable (glibc 2.39 or later is required on linux)
+1. Download executable (glibc 2.39 or later is required on Linux)
     - [Github latest release](https://github.com/nicks96432/mltd-asset-downloader/releases/latest)
     - [main branch CI build](https://nightly.link/nicks96432/mltd-asset-downloader/workflows/build.yaml/main)
 2. Install FFmpeg 9.x shared library

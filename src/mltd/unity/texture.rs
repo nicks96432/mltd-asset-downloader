@@ -85,7 +85,7 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
-/// Converts a RGB565 pixel to RGBA8.
+/// Converts an RGB565 pixel to RGBA8.
 fn rgb565(pixel: u16) -> [u8; 4] {
     let [low, high] = pixel.to_le_bytes();
     let (r, g, b) = (high >> 3, (high & 0b111) << 3 | low >> 5, low & 0b1_1111);
@@ -145,7 +145,9 @@ fn mip0_size(format: i32, width: u32, height: u32) -> Result<u64, String> {
         1 => (width, height, 1),
         3 => (width, height, 3),
         4 | 5 | 14 => (width, height, 4),
+        // RGB565
         7 => (width, height, 2),
+        // RGBAHalf
         17 => (width, height, 8),
         // PVRTC_RGB2 / PVRTC_RGBA2, 2 bits per pixel
         30 | 31 => (width.max(16).div_ceil(4), height.max(8), 1),
@@ -185,7 +187,9 @@ pub(super) fn decode_texture(
         3 => data.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect(),
         4 => data.to_vec(),
         5 => data.as_chunks::<4>().0.iter().flat_map(|[a, r, g, b]| [*r, *g, *b, *a]).collect(),
+        // RGB565
         7 => data.as_chunks().0.iter().flat_map(|b| rgb565(u16::from_le_bytes(*b))).collect(),
+        // RGBAHalf
         17 => data.as_chunks().0.iter().map(|b| half_to_u8(u16::from_le_bytes(*b))).collect(),
         14 => data.as_chunks::<4>().0.iter().flat_map(|[b, g, r, a]| [*r, *g, *b, *a]).collect(),
         _ => {

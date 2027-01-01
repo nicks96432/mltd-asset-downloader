@@ -64,7 +64,7 @@ fn build(vgmstream_path: &Path, target_os: &str, wasi_sysroot: Option<&Path>) {
     }
 
     if target_os == "windows" {
-        // make vgmstream read UTF-8 paths in unicode
+        // vgmstream opens non-ASCII paths with the wide-character API only if both are defined
         config.cflag("-DVGM_STDIO_UNICODE").cflag("-DWIN32");
     }
 
