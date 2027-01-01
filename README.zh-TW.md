@@ -75,6 +75,8 @@ Commands:
 編譯：
 
 ```shell
+git clone --recurse-submodules https://github.com/nicks96432/mltd-asset-downloader.git
+cd mltd-asset-downloader
 cargo build --release
 ```
 
