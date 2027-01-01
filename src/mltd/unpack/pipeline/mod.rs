@@ -25,10 +25,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::ImageFormat;
 
+use self::texture::StripGroups;
 #[cfg(feature = "decode-audio")]
 pub use crate::decode::audio::{AudioOptions, decode as decode_audio};
 use crate::error::{Error, Repr, Result};
-use crate::unity::{Bundle, Class, Error as UnityError, Extractor};
+use crate::unity::{Bundle, Class, Error as UnityError, Extractor, Object};
 use crate::util::safe_join;
 
 /// Options of the unpacking.
@@ -180,7 +181,8 @@ where
 ///
 /// # Errors
 ///
-/// This method fails if the file cannot be loaded, or any of the assets cannot be unpacked.
+/// This method fails if the file cannot be loaded, or any of the assets cannot be unpacked. The
+/// other assets are still unpacked if one of them fails.
 ///
 /// # Example
 ///
@@ -205,6 +207,7 @@ where
     let bundle = extractor.load(path)?;
 
     let mut audio_paths = BTreeSet::new();
+    let mut first_error = None;
     let strips = texture::strip_groups(&bundle);
     tracing::debug!(objects = bundle.objects().len(), strip_groups = strips.len(), "loaded file");
 
@@ -223,34 +226,12 @@ where
             }
         }
 
-        let Some(orig_path) = object.orig_path.as_deref() else {
-            tracing::warn!(name = object.name, class = %object.class, "asset has no original path");
-            continue;
-        };
-
-        tracing::trace!(
-            name = object.name,
-            class = %object.class,
-            path_id = object.path_id,
-            orig_path,
-            "unpacking object"
-        );
-        let output_path = safe_join(&options.output, orig_path)?;
-        let output_dir =
-            output_path.parent().ok_or_else(|| Repr::UnsafePath(orig_path.to_owned()))?;
-
-        std::fs::create_dir_all(output_dir)
-            .map_err(|e| Repr::io("create directory", Some(output_dir), e))?;
-
-        if object.class == Class::TextAsset {
-            audio_paths.extend(text::extract(
-                &bundle,
-                object,
-                &output_path,
-                options.decrypts_text(),
-            )?);
-        } else if object.class == Class::Texture2D {
-            texture::extract(&bundle, object, output_dir, options.image_format, &strips)?;
+        match unpack_object(&bundle, object, options, &strips) {
+            Ok(audio_path) => audio_paths.extend(audio_path),
+            Err(e) => {
+                tracing::warn!(name = object.name, class = %object.class, error = ?e, "failed to unpack asset");
+                first_error.get_or_insert(e);
+            }
         }
     }
 
@@ -263,7 +244,6 @@ where
     if options.decode_audio {
         tracing::debug!(count = audio_paths.len(), "decoding audio files");
 
-        let mut first_error = None;
         for audio_path in audio_paths {
             let result = audio_path
                 .parent()
@@ -275,13 +255,44 @@ where
                 first_error.get_or_insert(e);
             }
         }
-
-        if let Some(e) = first_error {
-            return Err(e);
-        }
     }
 
-    Ok(())
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Unpacks a text asset or a texture of the bundle.
+///
+/// Returns the output path if it's an audio file.
+fn unpack_object(
+    bundle: &impl Bundle,
+    object: &Object,
+    options: &Options,
+    strips: &StripGroups<'_>,
+) -> Result<Option<PathBuf>> {
+    let Some(orig_path) = object.orig_path.as_deref() else {
+        tracing::warn!(name = object.name, class = %object.class, "asset has no original path");
+        return Ok(None);
+    };
+
+    tracing::trace!(
+        name = object.name,
+        class = %object.class,
+        path_id = object.path_id,
+        orig_path,
+        "unpacking object"
+    );
+    let output_path = safe_join(&options.output, orig_path)?;
+    let output_dir = output_path.parent().ok_or_else(|| Repr::UnsafePath(orig_path.to_owned()))?;
+
+    std::fs::create_dir_all(output_dir)
+        .map_err(|e| Repr::io("create directory", Some(output_dir), e))?;
+
+    if object.class == Class::TextAsset {
+        return text::extract(bundle, object, &output_path, options.decrypts_text());
+    }
+    texture::extract(bundle, object, output_dir, options.image_format, strips)?;
+
+    Ok(None)
 }
 
 #[cfg(test)]
