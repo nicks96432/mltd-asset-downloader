@@ -48,6 +48,11 @@ impl From<AudioDecodeError> for Error {
 /// HCA key used to decrypt MLTD audio asset.
 pub const MLTD_HCA_KEY: u64 = 765_765_765_765_765;
 
+/// Maximum length of the output filename in bytes, without the suffix and the extension.
+///
+/// Most filesystems accept 255 bytes or characters in a filename.
+const MAX_OUTPUT_NAME_LEN: usize = 200;
+
 /// Minimum bit rate of the `FFmpeg` AAC encoder in bits per second.
 const MIN_AAC_BIT_RATE: i64 = 8000;
 
@@ -160,10 +165,17 @@ pub struct EncoderOutputOptions<'a> {
 }
 
 /// Output filename of a subsong without the suffix and the extension.
+///
+/// vgmstream joins the names with `; ` if a subsong has more than one. The last names are removed if
+/// the result is too long for a filename.
 pub(super) fn output_name(prefix: &str, stream_name: &str, subsong_index: usize) -> String {
     match sanitize_file_name(stream_name) {
         name if name.is_empty() => format!("{prefix}_{subsong_index}"),
-        name => name,
+        name if name.len() <= MAX_OUTPUT_NAME_LEN => name,
+        name => {
+            let name = &name[..name.floor_char_boundary(MAX_OUTPUT_NAME_LEN)];
+            name.rsplit_once("; ").map_or(name, |(names, _)| names).to_owned()
+        }
     }
 }
 
@@ -1025,6 +1037,17 @@ mod tests {
         assert!(open(usize::try_from(MIN_AAC_BIT_RATE).ok(), None).is_ok());
         assert!(open(None, Some("+faststart")).is_err());
         assert!(open(None, Some("+frag_keyframe+empty_moov")).is_ok());
+    }
+
+    #[test]
+    fn test_output_name() {
+        assert_eq!(output_name("test", "", 2), "test_2");
+        assert_eq!(output_name("test", "a; b", 2), "a; b");
+
+        let names = |count| vec!["0123456789"; count].join("; ");
+        assert_eq!(output_name("test", &names(30), 1), names(16));
+        // 3 bytes for each character
+        assert_eq!(output_name("test", &"あ".repeat(80), 1), "あ".repeat(66));
     }
 
     #[test]
