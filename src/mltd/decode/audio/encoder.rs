@@ -174,7 +174,10 @@ pub(super) fn output_name(prefix: &str, stream_name: &str, subsong_index: usize)
         name if name.len() <= MAX_OUTPUT_NAME_LEN => name,
         name => {
             let name = &name[..name.floor_char_boundary(MAX_OUTPUT_NAME_LEN)];
-            name.rsplit_once("; ").map_or(name, |(names, _)| names).to_owned()
+            match name.rsplit_once("; ") {
+                Some((names, _)) if !names.trim().is_empty() => names.to_owned(),
+                _ => name.to_owned(),
+            }
         }
     }
 }
@@ -1048,6 +1051,9 @@ mod tests {
         assert_eq!(output_name("test", &names(30), 1), names(16));
         // 3 bytes for each character
         assert_eq!(output_name("test", &"あ".repeat(80), 1), "あ".repeat(66));
+        // the first name is empty
+        let name = format!("; {}", "a".repeat(300));
+        assert_eq!(output_name("test", &name, 1), name[..200]);
     }
 
     #[test]
