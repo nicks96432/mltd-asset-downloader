@@ -75,6 +75,11 @@ pub(super) fn extract(
     let name = sanitize_file_name(&texture.name);
     images.into_iter().enumerate().par_bridge().try_for_each(|(i, image)| -> Result<()> {
         let _entered = span.enter();
+        // for example, the texture of a dynamic font is empty until the game uses the font
+        if image.width() == 0 || image.height() == 0 {
+            tracing::info!(name = texture.name, "texture is empty, skipping");
+            return Ok(());
+        }
         let path = output_dir.join(format!("{}_{}.{}", name, i, format.extensions_str()[0]));
 
         write_image(&image, &path, format)
