@@ -176,6 +176,11 @@ pub(super) fn decode_texture(
     height: u32,
     data: &[u8],
 ) -> Result<RgbaImage, String> {
+    // some formats have a minimum data size, but empty textures have no data
+    if width == 0 || height == 0 {
+        return Ok(RgbaImage::new(width, height));
+    }
+
     let size = mip0_size(format, width, height)?;
     let data = usize::try_from(size)
         .ok()
@@ -283,6 +288,16 @@ mod tests {
         let data = [0x3c00_u16, 0x3800, 0, 0x4000, 0xbc00, 0x7e00, 0x7c00, 1].map(u16::to_le_bytes);
         let image = decode_texture(17, 2, 1, data.as_flattened()).unwrap();
         assert_eq!(image.into_raw(), [255, 128, 0, 255, 0, 0, 255, 0]);
+    }
+
+    #[test]
+    fn test_decode_empty_texture() {
+        for format in [1, 4, 7, 17, 30, 31, 32, 33, 34, 47, 48] {
+            for (width, height) in [(0, 0), (0, 4), (4, 0)] {
+                let image = decode_texture(format, width, height, &[]).unwrap();
+                assert_eq!(image.dimensions(), (width, height), "format {format}");
+            }
+        }
     }
 
     #[test]
