@@ -149,10 +149,10 @@ fn mip0_size(format: i32, width: u32, height: u32) -> Result<u64, String> {
         7 => (width, height, 2),
         // RGBAHalf
         17 => (width, height, 8),
-        // PVRTC_RGB2 / PVRTC_RGBA2, 2 bits per pixel
-        30 | 31 => (width.max(16).div_ceil(4), height.max(8), 1),
-        // PVRTC_RGB4 / PVRTC_RGBA4, 4 bits per pixel
-        32 | 33 => (width.max(8).div_ceil(2), height.max(8), 1),
+        // PVRTC_RGB2 / PVRTC_RGBA2, 2 bits per pixel (8x4 blocks, 8 bytes/block)
+        30 | 31 => (width.max(16).div_ceil(8), height.max(8).div_ceil(4), 8),
+        // PVRTC_RGB4 / PVRTC_RGBA4, 4 bits per pixel (4x4 blocks, 8 bytes/block)
+        32 | 33 => (width.max(8).div_ceil(4), height.max(8).div_ceil(4), 8),
         _ => {
             let layout = block_layout(format)
                 .ok_or_else(|| format!("unsupported texture format {format}"))?;
@@ -297,6 +297,18 @@ mod tests {
                 let image = decode_texture(format, width, height, &[]).unwrap();
                 assert_eq!(image.dimensions(), (width, height), "format {format}");
             }
+        }
+    }
+
+    #[test]
+    fn test_decode_pvrtc_non_aligned() {
+        for (format, width, height, expected_size) in
+            [(30, 25, 8, 64), (31, 16, 13, 64), (32, 13, 13, 128), (33, 13, 13, 128)]
+        {
+            assert_eq!(mip0_size(format, width, height).unwrap(), expected_size);
+            let data = vec![0_u8; usize::try_from(expected_size).unwrap()];
+            let image = decode_texture(format, width, height, &data).unwrap();
+            assert_eq!(image.dimensions(), (width, height));
         }
     }
 
