@@ -1,6 +1,6 @@
 //! Unpacks the assets in Unity asset bundles to files.
 //!
-//! Every [`Class::TextAsset`] and [`Class::Texture2D`] in a bundle is written to the path it had
+//! Every object in a bundle that is of one of the [`Options::classes`] is written to the path it had
 //! before bundled, under the output directory:
 //!
 //! - text assets are written as is, with the `.bytes` extension removed
@@ -15,6 +15,7 @@
 //! - with the `ffmpeg` feature, audio assets are decoded after all the files of the bundle are
 //!   written, unless the option `decode_audio` is `false`
 
+mod class;
 mod output;
 mod text;
 mod texture;
@@ -33,6 +34,8 @@ use mltd_unity::compose::{StripGroups, strip_groups};
 use mltd_unity::{Bundle, Class, Extractor, Object, Sprite};
 use mltd_util::{safe_join, sanitize_file_name, sanitize_path};
 
+pub use self::class::AssetClass;
+use self::class::select;
 use self::output::{BundleOutputs, Outputs};
 use crate::error::{Error, Repr, Result};
 
@@ -42,6 +45,11 @@ use crate::error::{Error, Repr, Result};
 pub struct Options {
     /// The output directory.
     pub output: PathBuf,
+
+    /// The classes of the assets to unpack, which are [`AssetClass::DEFAULT`] by default.
+    ///
+    /// The other objects are skipped.
+    pub classes: BTreeSet<AssetClass>,
 
     /// Format of the output images.
     pub image_format: ImageFormat,
@@ -63,23 +71,27 @@ pub struct Options {
 }
 
 impl Options {
-    /// Creates options that write to `output` with the default formats.
+    /// Creates options that write the default classes to `output` with the default formats.
     ///
     /// # Example
     ///
     /// ```
+    /// use std::collections::BTreeSet;
+    ///
     /// use image::ImageFormat;
-    /// use mltd::pipeline::Options;
+    /// use mltd::pipeline::{AssetClass, Options};
     ///
     /// let mut options = Options::new("output");
     /// assert_eq!(options.image_format, ImageFormat::Png);
     ///
     /// options.image_format = ImageFormat::WebP;
+    /// options.classes = BTreeSet::from([AssetClass::Texture2D]);
     /// ```
     #[must_use]
     pub fn new(output: impl Into<PathBuf>) -> Self {
         Self {
             output: output.into(),
+            classes: AssetClass::DEFAULT.iter().copied().collect(),
             image_format: ImageFormat::Png,
             decrypt_text: true,
             #[cfg(feature = "ffmpeg")]
@@ -250,27 +262,23 @@ where
     let outputs = outputs.for_bundle(&bundle_name);
     let mut audio_paths = BTreeSet::new();
     let mut first_error = None;
-    let strips = strip_groups(&bundle);
-    let sprites = read_sprites(&bundle, &mut first_error);
+    // only the textures use the strips and the sprites
+    let (strips, sprites) = if options.classes.contains(&AssetClass::Texture2D) {
+        (strip_groups(&bundle), read_sprites(&bundle, &mut first_error))
+    } else {
+        (StripGroups::new(), Vec::new())
+    };
     tracing::debug!(objects = bundle.objects().len(), strip_groups = strips.len(), "loaded file");
 
     for object in bundle.objects() {
-        match &object.class {
-            // asset bundles contains bundle information only, and sprites are handled with
-            // their textures
-            Class::AssetBundle | Class::Sprite => {
-                tracing::trace!(name = object.name, class = %object.class, "skipping object");
-                continue;
-            }
-            Class::TextAsset | Class::Texture2D => (),
-            class => {
-                tracing::warn!(%class, name = object.name, "unknown asset class");
-                continue;
-            }
-        }
+        let result = catch_panic(|| {
+            let Some(class) = select(&options.classes, &bundle, object)? else {
+                tracing::debug!(name = object.name, class = %object.class, "skipping object");
+                return Ok(None);
+            };
 
-        let result =
-            catch_panic(|| unpack_object(outputs, &bundle, object, options, &strips, &sprites));
+            unpack_object(outputs, &bundle, object, class, options, &strips, &sprites)
+        });
         match result {
             Ok(audio_path) => audio_paths.extend(audio_path),
             Err(e) => {
@@ -356,13 +364,14 @@ fn relative_path(object: &Object) -> Cow<'_, str> {
     Cow::Owned(path)
 }
 
-/// Unpacks a text asset or a texture of the bundle.
+/// Unpacks an object of the bundle, which is selected by `class`.
 ///
 /// Returns the output path if it's an audio file.
 fn unpack_object(
     outputs: BundleOutputs<'_>,
     bundle: &impl Bundle,
     object: &Object,
+    class: AssetClass,
     options: &Options,
     strips: &StripGroups<'_>,
     sprites: &[(&Object, Sprite)],
@@ -384,22 +393,27 @@ fn unpack_object(
     std::fs::create_dir_all(output_dir)
         .map_err(|e| Repr::io("create directory", Some(output_dir), e))?;
 
-    if object.class == Class::TextAsset {
-        return text::extract(bundle, object, &output_path, options.decrypt_text, outputs);
+    let format = options.image_format;
+    match class {
+        AssetClass::TextAsset => {
+            text::extract(bundle, object, &output_path, options.decrypt_text, outputs)
+        }
+        AssetClass::Texture2D => {
+            texture::extract(bundle, object, output_dir, format, strips, sprites, outputs)?;
+            Ok(None)
+        }
     }
-    texture::extract(bundle, object, output_dir, options.image_format, strips, sprites, outputs)?;
-
-    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     use image::DynamicImage;
-    use mltd_unity::{Bundle, Class, Error, Extractor, Object, RabexExtractor, Sprite};
+    use mltd_unity::{Bundle, Class, Error, Extractor, Object, RabexExtractor, Script, Sprite};
 
-    use super::{Options, list_objects, relative_path, unpack_all, unpack_file};
+    use super::{AssetClass, Options, list_objects, relative_path, unpack_all, unpack_file};
     use crate::{ErrorKind, init_test_logger};
 
     type Result<T> = std::result::Result<T, Error>;
@@ -457,6 +471,10 @@ mod tests {
 
             Err(RabexExtractor::new().load_bytes(Vec::new()).err().unwrap())
         }
+
+        fn script(&self, _: &Object) -> Result<Option<Script>> {
+            unreachable!()
+        }
     }
 
     #[test]
@@ -511,6 +529,18 @@ mod tests {
         // the first error is returned
         assert_eq!(error.unwrap_err().kind(), ErrorKind::Unity(mltd_unity::ErrorKind::Bundle));
         assert!(dir.path().join("assets/image_0.png").is_file());
+    }
+
+    #[test]
+    fn test_unpack_file_ignores_classes_that_are_not_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = Options::new(dir.path());
+        options.classes = BTreeSet::from([AssetClass::TextAsset]);
+
+        // the sprites and the textures that cannot be read are not used
+        unpack_file(&mut FakeExtractor("image"), Path::new("objects"), &options).unwrap();
+
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

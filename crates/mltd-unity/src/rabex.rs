@@ -421,6 +421,20 @@ impl RabexBundle {
         Ok((collection, info))
     }
 
+    /// Same as [`Self::find`], but makes sure that the object is a `MonoBehaviour`.
+    fn find_mono_behaviour(
+        &self,
+        object: &Object,
+        as_: &'static str,
+    ) -> Result<(&Collection, &ObjectInfo)> {
+        let (collection, info) = self.find(object)?;
+        if info.m_ClassID != ClassId::MonoBehaviour {
+            return Err(BundleError::UnsupportedClass(object.class.to_string(), as_).into());
+        }
+
+        Ok((collection, info))
+    }
+
     /// Reads and deserializes an object.
     fn read<T: DeserializeOwned>(&self, object: &Object, what: &'static str) -> Result<T> {
         let (collection, info) = self.find(object)?;
@@ -454,7 +468,7 @@ impl RabexBundle {
     /// # Example
     ///
     /// ```no_run
-    /// use mltd_unity::{Bundle, RabexExtractor};
+    /// use mltd_unity::{Bundle, Class, RabexExtractor};
     /// use serde::Deserialize;
     ///
     /// #[derive(Deserialize)]
@@ -465,18 +479,14 @@ impl RabexBundle {
     /// let extractor = RabexExtractor::new();
     /// let bundle = extractor.load_bytes(std::fs::read("player.unity3d").unwrap()).unwrap();
     /// for object in bundle.objects() {
-    ///     if object.class.name() == "MonoBehaviour" {
+    ///     if object.class == Class::MonoBehaviour {
     ///         let player: Player = bundle.mono_behaviour(object).unwrap();
     ///         println!("{}", player.speed);
     ///     }
     /// }
     /// ```
     pub fn mono_behaviour<T: DeserializeOwned>(&self, object: &Object) -> Result<T> {
-        let (collection, info) = self.find(object)?;
-        if info.m_ClassID != ClassId::MonoBehaviour {
-            let class = object.class.to_string();
-            return Err(BundleError::UnsupportedClass(class, "MonoBehaviour").into());
-        }
+        let (collection, info) = self.find_mono_behaviour(object, "MonoBehaviour")?;
 
         let provider = ScriptTypeTrees { bundle: self, collection, info };
         let tree = collection
@@ -506,42 +516,55 @@ impl RabexBundle {
 
     /// Gets the script of the `MonoBehaviour` object `info` in `collection`.
     ///
-    /// Returns [`None`] if the script is not in this bundle or cannot be read.
-    fn script(&self, collection: &Collection, info: &ObjectInfo) -> Option<Script> {
-        let read_error = |e: &dyn std::error::Error| {
-            tracing::debug!(error = %e, path_id = info.m_PathID, "cannot read the script of the object");
+    /// Returns [`None`] if the object has no script, or if the script is not in this bundle.
+    fn read_script(&self, collection: &Collection, info: &ObjectInfo) -> Result<Option<Script>> {
+        let Some((collection, script)) = self.find_script(collection, info)? else {
+            return Ok(None);
+        };
+        let script: MonoScriptData = collection
+            .file
+            .read(script, &*self.type_trees, &mut Cursor::new(&collection.data))
+            .map_err(|e| BundleError::corrupted("read MonoScript", e))?;
+
+        Ok(Some(Script {
+            assembly_name: script.m_AssemblyName,
+            namespace: script.m_Namespace,
+            class_name: script.m_ClassName,
+        }))
+    }
+
+    /// Finds the `MonoScript` object that the `MonoBehaviour` object `info` in `collection` uses.
+    fn find_script<'a>(
+        &'a self,
+        collection: &'a Collection,
+        info: &ObjectInfo,
+    ) -> Result<Option<(&'a Collection, &'a ObjectInfo)>> {
+        // the file usually has the pointer in its metadata, and then it is not necessary to read the
+        // object, which can be large
+        let (file_id, path_id) = if let Some(pointer) = collection.file.script_type(info) {
+            (pointer.m_FileID.value(), pointer.m_PathID)
+        } else {
+            let ScriptPointer { m_Script: pointer } = collection
+                .file
+                .read(info, &*self.type_trees, &mut Cursor::new(&collection.data))
+                .map_err(|e| BundleError::corrupted("read the script pointer", e))?;
+            (pointer.m_FileID, pointer.m_PathID)
         };
 
-        let ScriptPointer { m_Script: pointer } = collection
-            .file
-            .read(info, &*self.type_trees, &mut Cursor::new(&collection.data))
-            .inspect_err(|e| read_error(e))
-            .ok()?;
-
-        let collection = match usize::try_from(pointer.m_FileID).ok()?.checked_sub(1) {
-            None => collection,
+        let find_collection = || match usize::try_from(file_id).ok()?.checked_sub(1) {
+            None => Some(collection),
             Some(index) => {
                 // for example, `archive:/CAB-1/CAB-1` or `globalgamemanagers.assets`
                 let path = collection.file.m_Externals.get(index)?.pathName.as_str();
                 let name = path.rsplit('/').next().unwrap_or_default();
-                self.collections.iter().find(|c| c.name.eq_ignore_ascii_case(name))?
+                self.collections.iter().find(|c| c.name.eq_ignore_ascii_case(name))
             }
         };
-        let script = collection
-            .file
-            .get_object_info(pointer.m_PathID)
-            .filter(|script| script.m_ClassID == ClassId::MonoScript)?;
-        let script: MonoScriptData = collection
-            .file
-            .read(script, &*self.type_trees, &mut Cursor::new(&collection.data))
-            .inspect_err(|e| read_error(e))
-            .ok()?;
 
-        Some(Script {
-            assembly_name: script.m_AssemblyName,
-            namespace: script.m_Namespace,
-            class_name: script.m_ClassName,
-        })
+        Ok(find_collection().and_then(|collection| {
+            let script = collection.file.get_object_info(path_id)?;
+            (script.m_ClassID == ClassId::MonoScript).then_some((collection, script))
+        }))
     }
 
     /// Makes sure that the object is of the `expected` class.
@@ -604,7 +627,14 @@ impl RabexProvider for ScriptTypeTrees<'_> {
             .provider
             .as_ref()
             .and_then(|provider| {
-                let script = self.bundle.script(self.collection, self.info)?;
+                let script = self
+                    .bundle
+                    .read_script(self.collection, self.info)
+                    .inspect_err(|e| {
+                        let path_id = self.info.m_PathID;
+                        tracing::debug!(error = ?e, path_id, "cannot read the script of the object");
+                    })
+                    .ok()??;
                 provider.type_tree(class_id, Some(&script), target_version)
             })
             .or_else(|| type_trees.get_typetree_node(class_id, target_version))
@@ -689,6 +719,12 @@ impl Bundle for RabexBundle {
                 height: rect.height.to_u32()?,
             },
         })
+    }
+
+    fn script(&self, object: &Object) -> Result<Option<Script>> {
+        let (collection, info) = self.find_mono_behaviour(object, "script")?;
+
+        self.read_script(collection, info)
     }
 }
 
