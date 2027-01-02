@@ -102,7 +102,11 @@ pub fn solve_texture(
     let images = match solve_puzzle(&texture.name, &pieces) {
         Ok(images) => images,
         Err(e) => {
-            tracing::warn!(error = ?e, filename = texture.name, "using original image");
+            tracing::warn!(
+                texture = texture.name,
+                error = &e as &dyn std::error::Error,
+                "using original image"
+            );
             vec![image]
         }
     };

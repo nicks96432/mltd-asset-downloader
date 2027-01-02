@@ -108,7 +108,7 @@ fn decode(input: &Path, output_dir: &Path, options: &AudioOptions) -> Result<()>
         if extension.is_none_or(is_correct) {
             return Err(e.into());
         }
-        tracing::debug!(input_path = %input.display(), error = ?e, extension, "trying the extension for the content");
+        tracing::debug!(input = %input.display(), error = ?e, extension, "trying the extension for the content");
     }
 
     let path = if has_bytes { input.with_extension("") } else { input.to_owned() };

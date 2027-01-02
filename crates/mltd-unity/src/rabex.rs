@@ -133,7 +133,10 @@ fn read_asset_bundle(
     match file.read(info, type_trees, &mut Cursor::new(data)) {
         Ok(bundle) => Some(bundle),
         Err(e) => {
-            tracing::warn!(error = ?e, "failed to read asset bundle container");
+            tracing::warn!(
+                error = &e as &dyn std::error::Error,
+                "failed to read asset bundle container"
+            );
             None
         }
     }
@@ -353,7 +356,7 @@ impl RabexBundle {
 
     fn from_bytes(extractor: &RabexExtractor, bytes: Vec<u8>, path: Option<&Path>) -> Result<Self> {
         let type_trees = extractor.type_trees.as_ref();
-        tracing::trace!(path = ?path, bytes = bytes.len(), "opening bundle");
+        tracing::trace!(input = ?path, bytes = bytes.len(), "opening bundle");
         // rabex panics on the other signatures (UnityWeb, UnityRaw, ...) instead of returning an error
         if !bytes.starts_with(b"UnityFS\0") {
             return Err(BundleError::NotUnityFs.into());

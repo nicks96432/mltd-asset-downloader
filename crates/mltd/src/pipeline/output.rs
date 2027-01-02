@@ -133,7 +133,7 @@ fn write_with_bundle_name(
                     if attempts == MAX_ATTEMPTS {
                         return Err(e);
                     }
-                    tracing::warn!(path = %new_path.display(), error = ?e, "cannot write the file, trying another name");
+                    tracing::warn!(output = %new_path.display(), error = &e as &dyn std::error::Error, "cannot write the file, trying another name");
                 }
             },
         }
@@ -190,7 +190,7 @@ impl BundleOutputs<'_> {
                     return Ok(());
                 }
                 Err(e) => {
-                    tracing::warn!(path = %path.display(), error = ?e, "cannot write the file");
+                    tracing::warn!(output = %path.display(), error = &e as &dyn std::error::Error, "cannot write the file");
                     files.insert(key(path), Output::Renamed);
 
                     Output::Renamed
@@ -213,7 +213,7 @@ impl BundleOutputs<'_> {
                         copy(&old_path, new_path)
                     });
                 if let Err(e) = result {
-                    tracing::warn!(path = %old_path.display(), error = ?e, "cannot copy the file, keeping its name");
+                    tracing::warn!(output = %old_path.display(), error = &e as &dyn std::error::Error, "cannot copy the file, keeping its name");
                     copied = false;
                 }
             }
@@ -226,8 +226,8 @@ impl BundleOutputs<'_> {
             persist(&mut temp_path, new_path)
         })?;
         tracing::warn!(
-            path = %path.display(),
-            output_path = %new_path.display(),
+            output = %path.display(),
+            renamed_to = %new_path.display(),
             "the path is used by another file, adding the name of the bundle"
         );
 
@@ -235,7 +235,7 @@ impl BundleOutputs<'_> {
         if let Some(replaced_file) = replaced_file
             && let Err(e) = std::fs::remove_file(&replaced_file)
         {
-            tracing::warn!(path = %replaced_file.display(), error = ?e, "cannot remove the file");
+            tracing::warn!(output = %replaced_file.display(), error = &e as &dyn std::error::Error, "cannot remove the file");
         }
 
         Ok(())
@@ -264,7 +264,7 @@ impl BundleOutputs<'_> {
         let bundles = vec![bundle.to_owned()];
         let output = Output::Written { path: path.to_owned(), hash, bundles };
         if matches!(files.insert(key(path), output), Some(Output::Written { .. })) {
-            tracing::warn!(path = %path.display(), "different assets have the same path, replaced the file");
+            tracing::warn!(output = %path.display(), "different assets have the same path, replaced the file");
         }
 
         Ok(())

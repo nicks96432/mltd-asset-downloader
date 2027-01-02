@@ -2,17 +2,13 @@ mod args;
 mod asset;
 mod bundle;
 mod decode;
+mod log;
 mod manifest;
 mod util;
-
-use std::io::{IsTerminal, stderr};
 
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_verbosity_flag::{InfoLevel, Verbosity};
-use tracing::level_filters::LevelFilter;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 use self::asset::AssetCommand;
 
@@ -64,7 +60,7 @@ fn run_async<F: std::future::Future<Output = Result<()>>>(
 ) -> Result<()> {
     let interrupted = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
-            tracing::warn!(error = ?e, "failed to listen for Ctrl+C");
+            tracing::warn!(error = &e as &dyn std::error::Error, "failed to listen for Ctrl+C");
             std::future::pending::<()>().await;
         }
     };
@@ -83,33 +79,7 @@ fn run_async<F: std::future::Future<Output = Result<()>>>(
 fn main() -> Result<()> {
     let args = parse_args();
 
-    // the standard output is for the results of the commands
-    let subscriber = tracing_subscriber::registry().with(
-        tracing_subscriber::fmt::layer()
-            .compact()
-            .with_ansi(stderr().is_terminal())
-            .with_file(true)
-            .with_line_number(true)
-            .with_writer(stderr),
-    );
-
-    #[cfg(debug_assertions)]
-    let subscriber = subscriber.with(
-        tracing_subscriber::fmt::layer()
-            .compact()
-            .with_ansi(false)
-            .with_file(true)
-            .with_line_number(true)
-            .with_writer(std::fs::OpenOptions::new().append(true).create(true).open("mltd.log")?),
-    );
-
-    subscriber
-        .with(
-            tracing_subscriber::filter::Targets::new()
-                .with_target("mltd", args.verbose)
-                .with_default(LevelFilter::OFF),
-        )
-        .init();
+    self::log::init(args.verbose.tracing_level_filter())?;
 
     let runtime = tokio::runtime::Runtime::new()?;
 

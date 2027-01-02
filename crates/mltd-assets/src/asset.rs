@@ -283,7 +283,7 @@ impl Asset<'_> {
         let mut temp_path = temp_file_for(output, ".part")
             .map_err(|e| Repr::io("download asset to", Some(output), e))?;
 
-        tracing::debug!(output_path = ?output, "saving asset");
+        tracing::debug!(output = ?output, "saving asset");
 
         let result = async {
             let mut out = BufWriter::new(File::create(&temp_path).await?);

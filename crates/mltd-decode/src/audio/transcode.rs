@@ -58,14 +58,14 @@ impl Default for AudioOptions {
 pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<()> {
     let unsafe_path = || Repr::UnsafePath(path.display().to_string());
     let prefix = path.file_stem().and_then(OsStr::to_str).ok_or_else(unsafe_path)?;
-    tracing::info!(output_path = %output_dir.display(), "extracting audio");
+    tracing::info!(input = %path.display(), output = %output_dir.display(), "extracting audio");
 
     let mut sf = StreamFile::open(path).map_err(AudioDecodeError::from)?;
     let format = match open_subsong(&mut sf, 0) {
         Ok((_, format)) => format,
         Err(_) if data_is_in_awb(path) => {
             tracing::debug!(
-                input_path = %path.display(),
+                input = %path.display(),
                 "skipped, the audio is in the .awb file of the same name"
             );
             return Ok(());
@@ -73,7 +73,7 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
         Err(e) => return Err(e),
     };
     let subsongs = subsong_count(&format);
-    tracing::debug!(output_path = %output_dir.display(), subsongs);
+    tracing::debug!(input = %path.display(), subsongs, "opened audio file");
 
     let names = output_names(path, prefix, &format)?;
     let suffixes = output_suffixes(&names, &embedded_output_names(path, prefix));
@@ -104,7 +104,7 @@ pub fn decode(path: &Path, output_dir: &Path, options: &AudioOptions) -> Result<
     let mut first_error = None;
     for result in results {
         if let Err(e) = result {
-            tracing::warn!(input_path = %path.display(), error = ?e, "failed to extract audio");
+            tracing::warn!(input = %path.display(), error = &e as &dyn std::error::Error, "failed to extract audio");
             first_error.get_or_insert(e);
         }
     }

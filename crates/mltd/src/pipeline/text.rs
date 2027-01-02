@@ -38,15 +38,15 @@ pub(super) fn extract(
     let data = bundle.text(object)?;
     let (output_path, data) = match kind {
         Some(AssetKind::EncryptedText) if decrypt => {
-            tracing::info!(output_path = %stripped_path.display(), "decrypting text");
+            tracing::info!(output = %stripped_path.display(), "decrypting text");
             (stripped_path, decrypt_data(&data)?)
         }
         Some(AssetKind::EncryptedText) => {
-            tracing::info!(output_path = %output_path.display(), "unpacking encrypted text");
+            tracing::info!(output = %output_path.display(), "unpacking encrypted text");
             (output_path.to_path_buf(), data)
         }
         Some(AssetKind::Audio) | None => {
-            tracing::info!(output_path = %stripped_path.display(), "unpacking text");
+            tracing::info!(output = %stripped_path.display(), "unpacking text");
             (stripped_path, data)
         }
     };
@@ -55,7 +55,7 @@ pub(super) fn extract(
     if kind == Some(AssetKind::Audio) {
         // the name must not change, because an `.acb` file and its `.awb` file have the same name
         outputs.write_with_fixed_name(&output_path, &data).map_err(io_error)?;
-        tracing::debug!(path = %output_path.display(), "found audio file to decode later");
+        tracing::debug!(output = %output_path.display(), "found audio file to decode later");
 
         return Ok(Some(output_path));
     }

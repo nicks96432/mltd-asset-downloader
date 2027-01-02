@@ -29,13 +29,14 @@ pub async fn fetch_manifest(
                 .await
                 .with_context(|| format!("cannot create directory {}", parent.display()))?;
         }
-        tracing::debug!(path = %path.display(), "saving manifest");
+        tracing::debug!(output = %path.display(), "saving manifest");
         tokio::fs::write(path, &raw)
             .await
             .with_context(|| format!("cannot save manifest to {}", path.display()))?;
     }
 
-    tracing::info!(?manifest_info.version,
+    tracing::info!(
+        version = manifest_info.version.version,
         "downloaded manifest, total asset size {}",
         format_size(manifest.asset_size())
     );
@@ -133,9 +134,12 @@ pub fn glob_files(patterns: &[String]) -> Result<Vec<PathBuf>> {
             match path {
                 Ok(path) if path.is_file() => files.push(path),
                 Ok(path) => {
-                    tracing::warn!(path = %path.display(), "input path is not a file");
+                    tracing::warn!(input = %path.display(), "input path is not a file");
                 }
-                Err(e) => tracing::warn!(error = ?e, "failed to read directory entry"),
+                Err(e) => tracing::warn!(
+                    error = &e as &dyn std::error::Error,
+                    "failed to read directory entry"
+                ),
             }
         }
 

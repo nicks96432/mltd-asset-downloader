@@ -100,7 +100,7 @@ fn write_list(writer: &mut impl Write, files: &[PathBuf], parallel: NonZeroUsize
                 match result {
                     Ok(objects) => write_objects(writer, path, &objects)?,
                     Err(e) => {
-                        tracing::warn!(input_path = %path.display(), error = ?e, "failed to list bundle");
+                        tracing::warn!(input = %path.display(), error = &e as &dyn std::error::Error, "failed to list bundle");
                         failed += 1;
                     }
                 }

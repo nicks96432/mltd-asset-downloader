@@ -54,7 +54,7 @@ pub(super) fn decrypt(input: &Path, output_dir: Option<&Path>) -> Result<()> {
         ));
     }
 
-    tracing::info!(input_path = %input.display(), output_path = %output.display(), "decrypting text");
+    tracing::info!(input = %input.display(), output = %output.display(), "decrypting text");
     decrypt_file(input, &output)?;
 
     Ok(())

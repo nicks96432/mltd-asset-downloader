@@ -338,13 +338,13 @@ impl<'a> Encoder<'a> {
         .map_err(|e| AudioDecodeError::ffmpeg("failed to create resampler", Some(e)))?;
 
         if output_dir.is_some() {
-            tracing::info!(output_path = %output_path.display(), "writing audio");
+            tracing::info!(output = %output_path.display(), "writing audio");
         } else {
             tracing::info!(name = output_filename, "writing audio to memory");
         }
         if fmt.loop_flag {
             tracing::info!(
-                output_path = %output_path.display(),
+                output = %output_path.display(),
                 "this audio has a loop from sample {} to {}",
                 fmt.loop_start,
                 fmt.loop_end

@@ -163,7 +163,7 @@ where
 }
 
 pub async fn download_assets(args: &AssetDownloadArgs) -> Result<()> {
-    tracing::debug!(output_dir = %args.output_dir.display(), "creating output directory");
+    tracing::debug!(output = %args.output_dir.display(), "creating output directory");
     create_dir_all(&args.output_dir).await?;
 
     let (manifest, manifest_info) = match &args.manifest {
@@ -243,7 +243,11 @@ pub async fn download_assets(args: &AssetDownloadArgs) -> Result<()> {
                 };
 
                 if let Err(e) = result {
-                    tracing::warn!(name = entry.1, error = ?e, "failed to download asset");
+                    tracing::warn!(
+                        name = entry.1,
+                        error = AsRef::<dyn std::error::Error>::as_ref(&e),
+                        "failed to download asset"
+                    );
                     failed.fetch_add(1, Ordering::Relaxed);
                 }
 

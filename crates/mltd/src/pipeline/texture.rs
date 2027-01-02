@@ -70,7 +70,7 @@ fn write_image(
     format: ImageFormat,
     outputs: BundleOutputs<'_>,
 ) -> Result<()> {
-    tracing::info!(output_path = %path.display(), "writing image");
+    tracing::info!(output = %path.display(), "writing image");
 
     let mut data = Cursor::new(Vec::new());
     image.write_to(&mut data, format).map_err(Repr::Image)?;

@@ -129,7 +129,7 @@ where
     E: Extractor,
 {
     // the files are read in parallel, so the span tells which file a message is about
-    let span = tracing::info_span!("list_objects", input = %path.display());
+    let span = tracing::info_span!("list_objects", bundle = %path.display());
     let _entered = span.enter();
 
     catch_panic(|| {
@@ -184,8 +184,7 @@ where
                     let result =
                         catch_panic(|| unpack_file_to(outputs, &mut extractor, &path, options));
                     if let Err(e) = result {
-                        let input_path = path.display();
-                        tracing::warn!(%input_path, error = ?e, "failed to unpack file");
+                        tracing::warn!(input = %path.display(), error = &e as &dyn std::error::Error, "failed to unpack file");
                         lock(failures).push((path, e));
                     }
                 }
@@ -235,7 +234,7 @@ where
     E: Extractor,
 {
     // the files are unpacked in parallel, so the span tells which file a message is about
-    let span = tracing::info_span!("unpack_file", input = %path.display());
+    let span = tracing::info_span!("unpack_file", bundle = %path.display());
     let _entered = span.enter();
 
     tracing::debug!("loading file");
@@ -269,7 +268,7 @@ where
         match result {
             Ok(audio_path) => audio_paths.extend(audio_path),
             Err(e) => {
-                tracing::warn!(name = object.name, class = %object.class, error = ?e, "failed to unpack asset");
+                tracing::warn!(name = object.name, class = %object.class, error = &e as &dyn std::error::Error, "failed to unpack asset");
                 first_error.get_or_insert(e);
             }
         }
@@ -292,7 +291,7 @@ where
             });
 
             if let Err(e) = result {
-                tracing::warn!(path = %audio_path.display(), error = ?e, "failed to decode audio");
+                tracing::warn!(input = %audio_path.display(), error = &e as &dyn std::error::Error, "failed to decode audio");
                 first_error.get_or_insert(e);
             }
         }
@@ -318,7 +317,11 @@ fn read_sprites<'a>(
         match catch_panic(|| Ok(bundle.sprite(object)?)) {
             Ok(sprite) => sprites.push((object, sprite)),
             Err(e) => {
-                tracing::warn!(name = object.name, error = ?e, "failed to read sprite");
+                tracing::warn!(
+                    name = object.name,
+                    error = &e as &dyn std::error::Error,
+                    "failed to read sprite"
+                );
                 first_error.get_or_insert(e);
             }
         }

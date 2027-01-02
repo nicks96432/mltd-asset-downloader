@@ -139,7 +139,7 @@ fn decode_all(
         .filter(|input| {
             decode(input)
                 .inspect_err(|e| {
-                    tracing::warn!(input_path = %input.display(), error = ?e, "failed to decode file");
+                    tracing::warn!(input = %input.display(), error = AsRef::<dyn std::error::Error>::as_ref(e), "failed to decode file");
                 })
                 .is_err()
         })
@@ -162,7 +162,7 @@ fn decode_auto(args: &AutoArgs) -> Result<()> {
             Task::Text => self::text::decrypt(input, output_dir)?,
             Task::Audio => decode_audio(input, output_dir_for(input, output_dir)?, &options)?,
             Task::Skip(reason) => {
-                tracing::warn!(input_path = %input.display(), reason, "skipped");
+                tracing::warn!(input = %input.display(), reason, "skipped");
             }
         }
 
