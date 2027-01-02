@@ -6,6 +6,7 @@ use thiserror::Error as ThisError;
 
 use crate::bundle_error::BundleError;
 use crate::puzzle::Error as PuzzleError;
+use crate::typetree::TypeTreeError;
 
 /// Error type of this crate.
 #[derive(Debug, ThisError)]
@@ -24,6 +25,7 @@ impl Error {
             Repr::Io { .. } => ErrorKind::Io,
             Repr::Bundle(_) => ErrorKind::Bundle,
             Repr::Puzzle(_) => ErrorKind::Puzzle,
+            Repr::TypeTree(_) => ErrorKind::TypeTree,
         }
     }
 }
@@ -48,6 +50,9 @@ pub enum ErrorKind {
 
     /// Puzzle solving failed.
     Puzzle,
+
+    /// A type tree is invalid, or it does not match the object.
+    TypeTree,
 }
 
 /// What went wrong, and its source.
@@ -69,6 +74,9 @@ pub(crate) enum Repr {
 
     #[error("failed to solve puzzle: {0}")]
     Puzzle(#[from] PuzzleError),
+
+    #[error(transparent)]
+    TypeTree(#[from] TypeTreeError),
 }
 
 impl Repr {

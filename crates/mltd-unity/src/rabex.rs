@@ -9,8 +9,10 @@ use ahash::{HashMap, HashMapExt};
 use image::DynamicImage;
 use rabex::files::SerializedFile;
 use rabex::files::bundlefile::{BundleFileReader, ExtractionConfig};
+use rabex::files::serializedfile::ObjectInfo;
 use rabex::files::unityfile::FileEntry;
 use rabex::objects::ClassId;
+use rabex::serde_typetree;
 use rabex::tpk::TpkTypeTreeBlob;
 use rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use serde::Deserialize;
@@ -20,7 +22,7 @@ use crate::bundle_error::BundleError;
 use crate::error::{Repr, Result};
 use crate::float::Float;
 use crate::texture::{Bytes, Int, decode_texture};
-use crate::typetree::{DynProvider, TypeTreeProvider};
+use crate::typetree::{DynProvider, TypeTreeError, TypeTreeProvider, validate_tree};
 use crate::{Bundle, Class, Extractor, Object, Rect, Sprite, sanitize_file_name};
 
 type TypeTrees = TypeTreeCache<DynProvider>;
@@ -320,34 +322,37 @@ impl RabexExtractor {
     /// let bundle = extractor.load_bytes(bytes).unwrap();
     /// assert!(!bundle.objects().is_empty());
     /// ```
-    pub fn load_bytes(&self, bytes: Vec<u8>) -> Result<RabexBundle<'_>> {
-        RabexBundle::from_bytes(&self.type_trees, bytes, None)
+    pub fn load_bytes(&self, bytes: Vec<u8>) -> Result<RabexBundle> {
+        RabexBundle::from_bytes(self, bytes, None)
     }
 }
 
 impl Extractor for RabexExtractor {
-    type Bundle<'a> = RabexBundle<'a>;
+    type Bundle<'a> = RabexBundle;
 
-    fn load(&mut self, path: &Path) -> Result<RabexBundle<'_>> {
-        RabexBundle::open(&self.type_trees, path)
+    fn load(&mut self, path: &Path) -> Result<RabexBundle> {
+        RabexBundle::open(self, path)
     }
 }
 
 /// A bundle loaded by [`RabexExtractor`].
-pub struct RabexBundle<'a> {
-    type_trees: &'a TypeTrees,
+///
+/// It shares the type trees with the extractor, so it can outlive the extractor.
+pub struct RabexBundle {
+    type_trees: Arc<TypeTrees>,
     reader: BundleFileReader<Cursor<Vec<u8>>>,
     collections: Vec<Collection>,
     objects: Vec<Object>,
 }
 
-impl<'a> RabexBundle<'a> {
-    fn open(type_trees: &'a TypeTrees, path: &Path) -> Result<Self> {
+impl RabexBundle {
+    fn open(extractor: &RabexExtractor, path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(|e| Repr::io("read bundle", Some(path), e))?;
-        Self::from_bytes(type_trees, bytes, Some(path))
+        Self::from_bytes(extractor, bytes, Some(path))
     }
 
-    fn from_bytes(type_trees: &'a TypeTrees, bytes: Vec<u8>, path: Option<&Path>) -> Result<Self> {
+    fn from_bytes(extractor: &RabexExtractor, bytes: Vec<u8>, path: Option<&Path>) -> Result<Self> {
+        let type_trees = extractor.type_trees.as_ref();
         tracing::trace!(path = ?path, bytes = bytes.len(), "opening bundle");
         // rabex panics on the other signatures (UnityWeb, UnityRaw, ...) instead of returning an error
         if !bytes.starts_with(b"UnityFS\0") {
@@ -394,19 +399,98 @@ impl<'a> RabexBundle<'a> {
             collections.push(Collection { data, file });
         }
 
-        Ok(Self { type_trees, reader, collections, objects })
+        Ok(Self { type_trees: Arc::clone(&extractor.type_trees), reader, collections, objects })
     }
 
-    /// Reads and deserializes an object.
-    fn read<T: DeserializeOwned>(&self, object: &Object, what: &'static str) -> Result<T> {
+    /// Gets the serialized file of an object, and the information about the object.
+    fn find(&self, object: &Object) -> Result<(&Collection, &ObjectInfo)> {
         let not_found = || BundleError::ObjectNotFound(object.path_id);
         let collection = self.collections.get(object.collection).ok_or_else(not_found)?;
         let info = collection.file.get_object_info(object.path_id).ok_or_else(not_found)?;
 
+        Ok((collection, info))
+    }
+
+    /// Reads and deserializes an object.
+    fn read<T: DeserializeOwned>(&self, object: &Object, what: &'static str) -> Result<T> {
+        let (collection, info) = self.find(object)?;
+
         collection
             .file
-            .read(info, self.type_trees, &mut Cursor::new(&collection.data))
+            .read(info, &*self.type_trees, &mut Cursor::new(&collection.data))
             .map_err(|e| BundleError::corrupted(what, e).into())
+    }
+
+    /// Reads a `MonoBehaviour`.
+    ///
+    /// `T` must be a struct or a map, for example a struct that has some of the fields of the
+    /// script. The names of the fields are the names in the script. All objects also have the fields
+    /// `m_GameObject`, `m_Enabled`, `m_Script` and `m_Name`.
+    ///
+    /// The type tree comes from the bundle, and it has the fields of the script. If the bundle does
+    /// not have type trees, the type tree comes from the [`TypeTreeProvider`] of the extractor. The
+    /// default one does not know the scripts, so it is sufficient only for scripts without fields.
+    ///
+    /// # Errors
+    ///
+    /// This method fails in these conditions:
+    ///
+    /// - The object is not a `MonoBehaviour`, or it is not from this bundle.
+    /// - The type tree does not describe all the data of the object. The kind of the error is
+    ///   [`ErrorKind::TypeTree`](crate::ErrorKind::TypeTree). This occurs if the bundle does not have
+    ///   type trees, and the provider does not know the script.
+    /// - The data of the object does not agree with `T`.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use mltd_unity::{Bundle, RabexExtractor};
+    /// use serde::Deserialize;
+    ///
+    /// #[derive(Deserialize)]
+    /// struct Player {
+    ///     speed: f32,
+    /// }
+    ///
+    /// let extractor = RabexExtractor::new();
+    /// let bundle = extractor.load_bytes(std::fs::read("player.unity3d").unwrap()).unwrap();
+    /// for object in bundle.objects() {
+    ///     if object.class.name() == "MonoBehaviour" {
+    ///         let player: Player = bundle.mono_behaviour(object).unwrap();
+    ///         println!("{}", player.speed);
+    ///     }
+    /// }
+    /// ```
+    pub fn mono_behaviour<T: DeserializeOwned>(&self, object: &Object) -> Result<T> {
+        let (collection, info) = self.find(object)?;
+        if info.m_ClassID != ClassId::MonoBehaviour {
+            let class = object.class.to_string();
+            return Err(BundleError::UnsupportedClass(class, "MonoBehaviour").into());
+        }
+
+        let tree = collection
+            .file
+            .get_typetree_for(info, &*self.type_trees)
+            .map_err(|e| BundleError::corrupted("get the type tree of MonoBehaviour", e))?;
+        validate_tree(&tree)?;
+
+        let start = usize::try_from(info.m_Offset).ok();
+        let data = start
+            .zip(usize::try_from(info.m_Size).ok())
+            .and_then(|(start, size)| collection.data.get(start..start.checked_add(size)?))
+            .ok_or(BundleError::Truncated("object"))?;
+        // an object is aligned in the file, so the alignment of its fields does not change
+        let mut reader = Cursor::new(data);
+        let endianness = collection.file.m_Header.m_Endianess;
+        let value = serde_typetree::from_reader_endianed(&mut reader, &tree, endianness)
+            .map_err(|e| BundleError::corrupted("read MonoBehaviour", e))?;
+
+        if reader.position() < data.len() as u64 {
+            let (read, size) = (reader.position(), data.len());
+            return Err(TypeTreeError::Mismatch { path_id: info.m_PathID, read, size }.into());
+        }
+
+        Ok(value)
     }
 
     /// Makes sure that the object is of the `expected` class.
@@ -449,7 +533,7 @@ impl<'a> RabexBundle<'a> {
     }
 }
 
-impl Bundle for RabexBundle<'_> {
+impl Bundle for RabexBundle {
     fn objects(&self) -> &[Object] {
         &self.objects
     }
@@ -526,6 +610,9 @@ impl Bundle for RabexBundle<'_> {
 }
 
 #[cfg(test)]
+mod mono_tests;
+
+#[cfg(test)]
 mod tests {
     use rabex::files::unityfile::FileEntry;
 
@@ -577,7 +664,7 @@ mod tests {
         ]
     }
 
-    fn texture_bundle(extractor: &mut RabexExtractor) -> (RabexBundle<'_>, Object) {
+    fn texture_bundle(extractor: &mut RabexExtractor) -> (RabexBundle, Object) {
         let case = &test_cases()[1];
         (extractor.load(case.path.as_ref()).unwrap(), case.object.clone())
     }
