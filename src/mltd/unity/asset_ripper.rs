@@ -239,7 +239,7 @@ impl AssetRipper {
         let url = this.full_url("");
         let res = this
             .client
-            .head(url.clone())
+            .get(url.clone())
             .send()
             .map_err(|e| Error::request(url.clone(), Some(e)))?;
         if !res.status().is_success() {
@@ -738,6 +738,7 @@ mod tests {
         init_test_logger();
 
         let Some(mut asset_ripper) = start(56789) else { return };
+        let _connected = AssetRipper::connect("localhost", 56789).unwrap();
         let cases = test_cases();
 
         // a bundle is unloaded when dropped, so the next file can be loaded
