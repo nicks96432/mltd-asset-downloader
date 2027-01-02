@@ -81,8 +81,9 @@ impl StreamFile {
     pub fn buffered(mut self) -> Result<Self, Error> {
         let inner = unsafe { vgmstream_sys::libstreamfile_open_buffered(self.inner.as_ptr()) };
         if inner.is_null() {
-            // upstream `api_libsf_cache.c` closes `ext_libsf` on buffer `calloc` failure, so
-            // dropping `self` here would double-free it
+            // upstream `api_libsf_cache.c` closes `ext_libsf` on buffer `calloc` failure (though
+            // not on earlier `calloc` failures), so leak on those OOM paths rather than risk a
+            // double-free here
             std::mem::forget(self);
             return Err(Error::VgmStream("libstreamfile_open_buffered".to_string()));
         }
