@@ -263,7 +263,7 @@ impl BundleOutputs<'_> {
         persist(&mut temp_path, path)?;
         let bundles = vec![bundle.to_owned()];
         let output = Output::Written { path: path.to_owned(), hash, bundles };
-        if files.insert(key(path), output).is_some() {
+        if matches!(files.insert(key(path), output), Some(Output::Written { .. })) {
             tracing::warn!(path = %path.display(), "different assets have the same path, replaced the file");
         }
 

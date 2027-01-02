@@ -147,8 +147,11 @@ fn container_paths(bundle: &AssetBundleData) -> HashMap<i64, String> {
         }
     }
     for (path, entry) in &bundle.m_Container {
-        let start = usize::try_from(entry.preloadIndex).unwrap_or(0);
-        let len = usize::try_from(entry.preloadSize).unwrap_or(0);
+        let (Ok(start), Ok(len)) =
+            (usize::try_from(entry.preloadIndex), usize::try_from(entry.preloadSize))
+        else {
+            continue;
+        };
         let range = bundle.m_PreloadTable.iter().skip(start).take(len);
         for ptr in range.filter(|p| p.m_FileID == 0) {
             paths.entry(ptr.m_PathID).or_insert_with(|| original_path(path));
@@ -327,7 +330,11 @@ impl<'a> RabexBundle<'a> {
             .map_err(|e| UnityError::corrupted("parse bundle", e))?;
 
         // resources are decompressed on demand, so a truncated bundle has to be rejected here
-        let compressed: u64 = reader.blocks().iter().map(|b| u64::from(b.compressed_size)).sum();
+        let compressed = reader
+            .blocks()
+            .iter()
+            .try_fold(0_u64, |acc, b| acc.checked_add(u64::from(b.compressed_size)))
+            .ok_or(UnityError::Truncated("bundle"))?;
         if reader.reader.position().saturating_add(compressed) > len {
             return Err(UnityError::Truncated("bundle").into());
         }
@@ -432,6 +439,9 @@ impl Bundle for RabexBundle<'_> {
         let texture: Texture2DData = self.read(object, "read Texture2D")?;
 
         let stream = &texture.m_StreamData;
+        if stream.size.0 < 0 {
+            return Err(UnityError::ResourceOutOfRange.into());
+        }
         let streamed;
         let data = if stream.size.0 > 0 {
             let name = stream.path.rsplit('/').next().unwrap_or_default();
