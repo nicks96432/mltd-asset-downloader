@@ -307,7 +307,7 @@ impl VgmStream {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InitializationFailed`] if the initialization failed.
+    /// Returns [`Error::VgmStream`] if the initialization failed.
     ///
     /// # Example
     ///

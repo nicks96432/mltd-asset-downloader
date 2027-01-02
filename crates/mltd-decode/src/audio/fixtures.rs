@@ -1,19 +1,23 @@
 //! Audio files made for the tests.
 
+#[cfg(feature = "ffmpeg")]
 use std::path::PathBuf;
 
+#[cfg(feature = "ffmpeg")]
 use assert_fs::TempDir;
 
 /// Alignment of the subsongs in an `.awb` file.
 const ALIGN: usize = 0x20;
 
 /// An empty output directory, and the path of an input file which is not made yet.
+#[cfg(feature = "ffmpeg")]
 pub struct TestDir {
     pub input: PathBuf,
     pub output: PathBuf,
     _dir: TempDir,
 }
 
+#[cfg(feature = "ffmpeg")]
 impl TestDir {
     pub fn new(input_name: &str) -> Self {
         let dir = TempDir::new().unwrap();

@@ -1,9 +1,9 @@
 //! Decodes the audio files unpacked from the assets.
 //!
-//! [`streams`] and [`decode_pcm`] read audio in memory to PCM samples. With the `ffmpeg` feature,
-//! `decode` transcodes an audio file to files of other formats.
+//! [`Decoder`] reads audio in memory to PCM samples, and [`streams`] and [`decode_pcm`] do the same
+//! for a single file. With the `ffmpeg` feature, `decode` transcodes an audio file to files of
+//! other formats.
 
-#[cfg(feature = "ffmpeg")]
 mod acb;
 #[cfg(feature = "ffmpeg")]
 pub mod encoder;
@@ -16,7 +16,7 @@ mod transcode;
 use thiserror::Error as ThisError;
 use vgmstream::{Config, Format, SampleFormat, StreamFile, VgmStream};
 
-pub use self::pcm::{Pcm, StreamInfo, decode_pcm, streams};
+pub use self::pcm::{AudioFile, Decoder, Pcm, StreamInfo, decode_pcm, streams};
 #[cfg(feature = "ffmpeg")]
 pub use self::transcode::{AudioOptions, decode};
 use crate::error::{Error, Repr, Result};

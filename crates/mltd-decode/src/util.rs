@@ -34,7 +34,7 @@ pub(crate) fn persist(temp_path: &mut tempfile::TempPath, path: &Path) -> std::i
 }
 
 /// Shows the logs of this crate in the tests.
-#[cfg(test)]
+#[cfg(all(test, feature = "ffmpeg"))]
 pub(crate) fn init_test_logger() {
     // fails if another test did this
     let _ = tracing_subscriber::fmt()

@@ -41,6 +41,7 @@ vgmstream = { workspace = true, optional = true }
 
 [dev-dependencies]
 assert_fs.workspace = true
+mltd-unity.workspace = true
 pbkdf2.workspace = true
 sha1.workspace = true
 tempfile.workspace = true

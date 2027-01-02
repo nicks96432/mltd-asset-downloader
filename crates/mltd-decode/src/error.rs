@@ -32,6 +32,8 @@ impl Error {
             #[cfg(feature = "audio")]
             Repr::AudioDecode(_) => ErrorKind::AudioDecode,
             #[cfg(feature = "audio")]
+            Repr::MissingCompanion(_) => ErrorKind::MissingCompanion,
+            #[cfg(feature = "audio")]
             Repr::OutOfRange(..) => ErrorKind::OutOfRange,
             #[cfg(feature = "ffmpeg")]
             Repr::UnsafePath(_) => ErrorKind::UnsafePath,
@@ -62,6 +64,10 @@ pub enum ErrorKind {
     /// Audio decoding or encoding failed.
     #[cfg(feature = "audio")]
     AudioDecode,
+
+    /// An audio file has no audio, because the audio is in another file which is not given.
+    #[cfg(feature = "audio")]
+    MissingCompanion,
 
     /// The index of a subsong is out of range.
     #[cfg(feature = "audio")]
@@ -94,6 +100,10 @@ pub(crate) enum Repr {
     #[cfg(feature = "audio")]
     #[error("failed to decode audio: {0}")]
     AudioDecode(#[from] AudioDecodeError),
+
+    #[cfg(feature = "audio")]
+    #[error("`{0}` has no audio, its .awb file is necessary")]
+    MissingCompanion(String),
 
     #[cfg(feature = "audio")]
     #[error("subsong {0} out of range, the file has {1}")]
