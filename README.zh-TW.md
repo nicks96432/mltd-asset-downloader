@@ -46,7 +46,7 @@ Commands:
 # 下載最新的 Android 版資源包中檔名包含 014mir 的檔案到 ./assets
 mltd asset download android --include '*014mir*'
 
-# 列出資源包裡的物件，以 tab 分隔
+# 列出資源包裡的物件
 mltd bundle list 'assets/*.unity3d'
 
 # 解包到 ./output，並解密文字、解碼音訊
@@ -55,19 +55,6 @@ mltd bundle unpack 'assets/*.unity3d'
 # 解碼已經解包的檔案
 mltd decode 'output/**/*.acb'
 ```
-
-指令的結果會輸出到 stdout，log 和進度條則輸出到 stderr。
-
-### 與 3.0 的差異
-
-| 3.0 | 4.0 |
-| :-- | :-- |
-| `mltd download` | `mltd asset download` |
-| `mltd unpack` | `mltd bundle unpack` |
-| `mltd unpack --no-decrypt` | `mltd bundle unpack --raw` |
-| `mltd unpack --backend`、`--asset-ripper-path` | 已移除，一律使用內建的解析器 |
-| | 新增 `mltd bundle list`、`mltd decode text` 和 `mltd decode audio` |
-| log 輸出到 stdout | log 輸出到 stderr |
 
 ## 下載
 
@@ -113,14 +100,7 @@ cargo build --release
 ### WebAssembly component
 
 Release 也包含 `mltd-wasm-<version>.wasm`，這是可以直接在記憶體中讀取資源包列表、資源包、文字和音訊的
-WebAssembly component，介面定義在 [mltd.wit](crates/mltd-wasm/wit/mltd.wit)。
-
-與 3.0 的差異：
-
-- package 從 `mltd:mltd@0.1.0` 改為 `mltd:tools@4.0.0`，world 改為 `tools`
-- 錯誤從字串改為含 `kind` 和 `message` 的 record，請只用 `kind` 判斷錯誤類別
-- `audio` 改用 `decoder` resource，可以同時開啟 `.acb` 和它的 `.awb`
-- `unity` 可以還原拼圖和拼接四格漫畫
+WebAssembly component。
 
 編譯前請安裝 `wasm32-wasip2` target 和 [WASI SDK](https://github.com/WebAssembly/wasi-sdk) 34，並把
 `WASI_SDK_PATH` 環境變數設為 SDK 的資料夾。編譯時不需要 FFmpeg。

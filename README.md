@@ -56,19 +56,6 @@ mltd bundle unpack 'assets/*.unity3d'
 mltd decode 'output/**/*.acb'
 ```
 
-The results of a command go to the standard output. Logs and progress bars go to the standard error.
-
-### Changes from 3.0
-
-| 3.0 | 4.0 |
-| :-- | :-- |
-| `mltd download` | `mltd asset download` |
-| `mltd unpack` | `mltd bundle unpack` |
-| `mltd unpack --no-decrypt` | `mltd bundle unpack --raw` |
-| `mltd unpack --backend`, `--asset-ripper-path` | removed, only the built-in parser is left |
-| | `mltd bundle list`, `mltd decode text` and `mltd decode audio` are new |
-| logs on the standard output | logs on the standard error |
-
 ## Get Started
 
 1. Download executable (glibc 2.39 or later is required on Linux)
@@ -118,14 +105,7 @@ The executable will be in the `target/release` directory.
 ### WebAssembly component
 
 Releases also include `mltd-wasm-<version>.wasm`, a WebAssembly component that reads manifests, bundles,
-texts and audio in memory. Its interface is in [mltd.wit](crates/mltd-wasm/wit/mltd.wit).
-
-These are the changes from 3.0:
-
-- The package is `mltd:tools@4.0.0` instead of `mltd:mltd@0.1.0`, and the world is `tools`.
-- An error is a record with a `kind` and a `message` instead of a string. Use only `kind` to make decisions.
-- `audio` has a `decoder` resource, which opens an `.acb` file together with its `.awb` files.
-- `unity` can solve puzzles and join the strips of comics.
+texts and audio in memory.
 
 To compile it, install the `wasm32-wasip2` target and [WASI SDK](https://github.com/WebAssembly/wasi-sdk) 34, and
 set the `WASI_SDK_PATH` environment variable to the directory of the SDK. FFmpeg is not necessary.
