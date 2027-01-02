@@ -1,19 +1,33 @@
-package mltd:mltd@0.1.0;
+/// Tools for the assets of MLTD.
+///
+/// ## Errors
+///
+/// Each interface has an `error` record. Its `kind` tells the category, and its `message` is a text
+/// for a person. Use only `kind` to make decisions, because `message` can change in all versions.
+/// A caller must also accept the kind `other`, which is for the errors without a category.
+///
+/// ## Traps
+///
+/// Malformed data can cause a trap instead of an error. After a trap, the component instance cannot
+/// be used, and the caller must make a new instance. All the resources of the old instance are lost.
+package mltd:tools@4.0.0-beta.1;
 
-// Malformed data can cause a trap instead of an error result. After a trap, the
-// component instance cannot be used, and the caller must make a new instance.
-
-/// Encryption of MLTD text assets.
-interface text {
-    /// Decrypts an encrypted MLTD text asset.
-    decrypt: func(cipher: list<u8>) -> result<list<u8>, string>;
-
-    /// Encrypts a text in the same way as MLTD text assets.
-    encrypt: func(plaintext: list<u8>) -> list<u8>;
-}
-
-/// MLTD asset manifests.
+/// Manifests, which list the assets of a game version.
 interface manifest {
+    /// Category of an error.
+    enum error-kind {
+        /// The data is not a valid manifest.
+        invalid-data,
+        /// All other errors.
+        other,
+    }
+
+    /// The reason why an operation failed.
+    record error {
+        kind: error-kind,
+        message: string,
+    }
+
     /// An entry of a manifest.
     record entry {
         /// Asset name, for example `xxx.unity3d`.
@@ -26,7 +40,7 @@ interface manifest {
         size: u64,
     }
 
-    /// Difference between two manifests.
+    /// Difference between two manifests. Each list is in the order of the asset names.
     record diff {
         added: list<entry>,
         updated: list<entry>,
@@ -36,7 +50,7 @@ interface manifest {
     /// A parsed manifest.
     resource manifest {
         /// Parses a MessagePack manifest.
-        parse: static func(data: list<u8>) -> result<manifest, string>;
+        parse: static func(data: list<u8>) -> result<manifest, error>;
 
         /// Number of entries.
         len: func() -> u64;
@@ -54,6 +68,33 @@ interface manifest {
 
 /// Unity asset bundles.
 interface unity {
+    /// Category of an error.
+    enum error-kind {
+        /// The data is not a valid bundle, or an object in the bundle is damaged.
+        invalid-data,
+        /// The bundle has no object with the given index.
+        out-of-range,
+        /// The class of the object is not the class that the function reads.
+        wrong-class,
+        /// The bundle has no four-panel comic with the given name.
+        not-found,
+        /// The image cannot be encoded, for example because it is empty.
+        encode,
+        /// A type tree does not exist or cannot be used to read an object.
+        type-tree,
+        /// This version of the component cannot do the operation, for example because it cannot decode
+        /// the format of a texture.
+        unsupported,
+        /// All other errors.
+        other,
+    }
+
+    /// The reason why an operation failed.
+    record error {
+        kind: error-kind,
+        message: string,
+    }
+
     /// An object (asset) in a bundle.
     record object {
         /// Index to pass to the methods of `bundle`.
@@ -63,39 +104,151 @@ interface unity {
         /// Unity class name, e.g. `TextAsset` or `Texture2D`.
         class: string,
         name: string,
-        /// Original asset path before bundling.
+        /// Original asset path before bundling, or none if the bundle does not record it.
         orig-path: option<string>,
+    }
+
+    /// A rectangle in a texture, in pixels.
+    ///
+    /// The origin is the bottom left corner of the texture, as in Unity. In an image from
+    /// `texture-png`, the top of the rectangle is at `image height - y - height`.
+    record rect {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    }
+
+    /// A `Sprite`, which is a region of a `Texture2D`.
+    record sprite {
+        /// Path ID of the texture.
+        texture-path-id: s64,
+        /// Index of the texture, or none if the texture is not in this bundle.
+        texture: option<u32>,
+        /// Region of the sprite in the texture.
+        rect: rect,
+    }
+
+    /// A four-panel comic. Each strip of the image is a different `Texture2D`.
+    record comic {
+        /// Name to pass to `comic-png`, for example `ex4c_00001`.
+        name: string,
+        /// Indices of the textures, from top to bottom.
+        strips: list<u32>,
+    }
+
+    /// Type trees of the game scripts, which describe the fields of `MonoBehaviour` objects.
+    ///
+    /// This resource is reserved for later versions, and this version cannot make one. The bundles
+    /// from the MLTD asset server contain their type trees, so the current functions do not need
+    /// this input.
+    resource type-trees {
+        /// Parses type trees.
+        ///
+        /// This version always fails with the kind `unsupported`.
+        parse: static func(data: list<u8>) -> result<type-trees, error>;
     }
 
     /// A Unity asset bundle loaded in memory.
     resource bundle {
         /// Loads a bundle from its data.
-        load: static func(data: list<u8>) -> result<bundle, string>;
+        ///
+        /// `type-trees` is reserved for later versions. In this version it is always none.
+        load: static func(data: list<u8>, type-trees: option<borrow<type-trees>>) -> result<bundle, error>;
 
         /// Lists all objects.
         objects: func() -> list<object>;
 
         /// Reads the content of a `TextAsset`.
-        text: func(index: u32) -> result<list<u8>, string>;
+        text: func(index: u32) -> result<list<u8>, error>;
 
-        /// Reads a `Texture2D` and encodes it as PNG.
+        /// Reads a `Texture2D` as it is in the bundle, and encodes it as PNG.
         ///
-        /// Malformed texture data can cause a trap. After a trap, the component
-        /// instance cannot be used, and the caller must make a new instance.
-        texture-png: func(index: u32) -> result<list<u8>, string>;
+        /// Malformed texture data can cause a trap.
+        texture-png: func(index: u32) -> result<list<u8>, error>;
+
+        /// Reads the texture reference and the region of a `Sprite`.
+        sprite: func(index: u32) -> result<sprite, error>;
+
+        /// Reads the images in a `Texture2D`, and encodes them as PNG.
+        ///
+        /// If the sprites of the texture are the pieces of a known puzzle, the result is the solved
+        /// images. For example, the texture of a card has 2 images. If not, the result is the image
+        /// from `texture-png`. If the texture is empty, the result is an empty list.
+        ///
+        /// This function fails if any sprite of the bundle cannot be read, because the sprite can be
+        /// a piece of the puzzle. To get the texture as it is, use `texture-png`.
+        ///
+        /// Malformed texture data can cause a trap.
+        solved-pngs: func(index: u32) -> result<list<list<u8>>, error>;
+
+        /// Lists the four-panel comics, in the order of their names.
+        comics: func() -> list<comic>;
+
+        /// Stacks the strips of the four-panel comic `name`, and encodes the image as PNG.
+        ///
+        /// Malformed texture data can cause a trap.
+        comic-png: func(name: string) -> result<list<u8>, error>;
     }
 }
 
+/// Encryption of MLTD text assets.
+interface text {
+    /// Category of an error.
+    enum error-kind {
+        /// The data is not an encrypted text.
+        invalid-data,
+        /// All other errors.
+        other,
+    }
+
+    /// The reason why an operation failed.
+    record error {
+        kind: error-kind,
+        message: string,
+    }
+
+    /// Decrypts an encrypted MLTD text asset.
+    decrypt: func(cipher: list<u8>) -> result<list<u8>, error>;
+
+    /// Encrypts a text in the same way as MLTD text assets.
+    encrypt: func(plaintext: list<u8>) -> list<u8>;
+}
+
 /// Game audio, decoded with vgmstream.
-///
-/// The functions read one file only. If the audio data of an `.acb` file is in a
-/// separate `.awb` file, the `.acb` file cannot be opened. The `.awb` file can be
-/// opened, but its streams have no names.
 interface audio {
+    /// Category of an error.
+    enum error-kind {
+        /// vgmstream cannot open or decode the file.
+        invalid-data,
+        /// The `.acb` file has no audio, and the companions do not have its `.awb` file.
+        missing-companion,
+        /// The file has no stream with the given index.
+        out-of-range,
+        /// All other errors.
+        other,
+    }
+
+    /// The reason why an operation failed.
+    record error {
+        kind: error-kind,
+        message: string,
+    }
+
+    /// A file in memory.
+    record file {
+        /// File name, for example `bgm.acb`. vgmstream detects the format from its extension, so
+        /// remove the `.bytes` extension that Unity adds.
+        name: string,
+        data: list<u8>,
+    }
+
     /// A stream (subsong) of an audio file.
     record stream-info {
-        /// Subsong index, counting from 1.
+        /// Index to pass to `decode`, counting from 1.
         subsong: u32,
+        /// Name of the file that has the audio of the stream.
+        file: string,
         /// Stream name, may be empty.
         name: string,
         channels: u32,
@@ -112,18 +265,35 @@ interface audio {
         samples: list<f32>,
     }
 
-    /// Lists the streams of an audio file, for example an `.acb` file.
-    ///
-    /// `name` is the file name. vgmstream detects the format from its extension.
-    streams: func(name: string, data: list<u8>) -> result<list<stream-info>, string>;
+    /// An open audio file.
+    resource decoder {
+        /// Opens `file`, which can use the files `companions`.
+        ///
+        /// The audio of an `.acb` file can be in the file, in a different `.awb` file, or in both.
+        /// The names show how the files are related:
+        ///
+        /// - For `x.acb`, the decoder has the streams in `x.acb`, and then the streams in `x.awb`,
+        ///   `x_streamfiles.awb` and `x_STR.awb`.
+        /// - For each of these `.awb` files, the decoder has only the streams in that file. Their
+        ///   names are in `x.acb`, so they have no names if `x.acb` is not a companion.
+        /// - For other formats, vgmstream opens the companions that it needs.
+        ///
+        /// If `file` has a directory in its name, the companions must have the same one. Companions
+        /// that are not related to `file` are ignored.
+        open: static func(file: file, companions: list<file>) -> result<decoder, error>;
 
-    /// Decodes a stream. `subsong` counts from 1, as in `stream-info`.
-    decode: func(name: string, data: list<u8>, subsong: u32) -> result<pcm, string>;
+        /// Lists the streams.
+        streams: func() -> result<list<stream-info>, error>;
+
+        /// Decodes a stream. `subsong` counts from 1, as in `stream-info`.
+        decode: func(subsong: u32) -> result<pcm, error>;
+    }
 }
 
-world mltd {
-    export text;
+/// All the tools.
+world tools {
     export manifest;
     export unity;
+    export text;
     export audio;
 }

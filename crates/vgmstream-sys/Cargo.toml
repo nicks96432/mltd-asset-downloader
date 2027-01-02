@@ -1,7 +1,9 @@
 [package]
 name = "vgmstream-sys"
-version = "0.2.0-vgmstream-r2168-26-g68021534"
+# the build metadata is the revision of the vgmstream submodule
+version = "4.0.0-beta.1+vgmstream-r2168-26-g68021534"
 edition.workspace = true
+rust-version.workspace = true
 homepage = "https://vgmstream.org/"
 repository.workspace = true
 license.workspace = true
@@ -20,5 +22,8 @@ static = []
 vorbis = []
 
 [build-dependencies]
-bindgen = "0.73.2"
-cmake = "0.1.58"
+bindgen.workspace = true
+cmake.workspace = true
+
+[lints]
+workspace = true

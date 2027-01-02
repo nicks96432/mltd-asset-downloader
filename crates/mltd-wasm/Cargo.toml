@@ -1,8 +1,9 @@
 [package]
 name = "mltd-wasm"
-version = "0.1.0"
-description = "WebAssembly component of the mltd library"
+version.workspace = true
+description = "WebAssembly component of the MLTD tools"
 edition.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 publish = false
@@ -11,7 +12,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["png"] }
-mltd = { path = "../..", default-features = false, features = ["decrypt-text", "rabex"] }
-vgmstream = { path = "../vgmstream" }
-wit-bindgen = "0.64.1"
+image = { workspace = true, features = ["png"] }
+mltd-assets.workspace = true
+mltd-decode = { workspace = true, features = ["audio", "text"] }
+mltd-unity.workspace = true
+wit-bindgen.workspace = true
+
+[lints]
+workspace = true

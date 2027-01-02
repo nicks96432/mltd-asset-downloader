@@ -50,8 +50,8 @@ impl StreamFile {
 
     /// Creates a `libstreamfile_t` that reads `data` in memory.
     ///
-    /// Formats that need a companion file cannot be opened, for example a separate
-    /// `.awb` of an `.acb`.
+    /// vgmstream cannot open any other file from this stream. If a format needs companion files,
+    /// use [`Self::from_bytes_with_companions`].
     ///
     /// # Errors
     ///
@@ -66,11 +66,49 @@ impl StreamFile {
     /// let stream = StreamFile::from_bytes("file.acb", data).unwrap();
     /// ```
     pub fn from_bytes(name: &str, data: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
-        let Ok(name) = CString::new(name) else {
-            return Err(Error::NulByte("name"));
-        };
+        Self::from_bytes_with_companions(name, data, std::iter::empty::<(&str, Arc<[u8]>)>())
+    }
 
-        Ok(Self { inner: MemoryFile { name, data: data.into() }.into_libsf() })
+    /// Creates a `libstreamfile_t` that reads `data` in memory, and lets vgmstream open the
+    /// `companions`.
+    ///
+    /// A companion is a name and its data. vgmstream makes the name of a companion from `name`,
+    /// so a companion must have the same directory as `name`, if `name` has one. The comparison
+    /// ignores the case of ASCII letters. For example, vgmstream opens these files:
+    ///
+    /// - For `x.awb`, it reads the stream names from `x.acb`. For `x_streamfiles.awb` and
+    ///   `x_STR.awb`, it also tries `x.acb`.
+    /// - For `x.acb`, it does not open an `.awb` file. It reads only the audio in the `.acb` file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NulByte`] if `name` or the name of a companion contains a NUL byte.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use vgmstream::StreamFile;
+    ///
+    /// let acb = std::fs::read("path/to/file.acb").unwrap();
+    /// let awb = std::fs::read("path/to/file.awb").unwrap();
+    /// let stream =
+    ///     StreamFile::from_bytes_with_companions("file.awb", awb, [("file.acb", acb)]).unwrap();
+    /// ```
+    pub fn from_bytes_with_companions<N, D>(
+        name: &str,
+        data: impl Into<Arc<[u8]>>,
+        companions: impl IntoIterator<Item = (N, D)>,
+    ) -> Result<Self, Error>
+    where
+        N: AsRef<str>,
+        D: Into<Arc<[u8]>>,
+    {
+        let mut files = vec![MemoryFile::new(name, data.into())?];
+        for (name, data) in companions {
+            files.push(MemoryFile::new(name.as_ref(), data.into())?);
+        }
+
+        Ok(Self { inner: MemoryStream { files: files.into(), index: 0 }.into_libsf() })
     }
 
     /// Wraps the stream in a buffered one.
@@ -128,13 +166,47 @@ impl Drop for StreamFile {
     }
 }
 
-/// The `user_data` of a `libstreamfile_t` made by [`StreamFile::from_bytes`].
+/// A file in memory.
 struct MemoryFile {
     name: CString,
     data: Arc<[u8]>,
 }
 
 impl MemoryFile {
+    fn new(name: &str, data: Arc<[u8]>) -> Result<Self, Error> {
+        let name = CString::new(name).map_err(|_| Error::NulByte("name"))?;
+
+        Ok(Self { name, data })
+    }
+}
+
+/// The `user_data` of a `libstreamfile_t` made by [`StreamFile::from_bytes_with_companions`].
+///
+/// Each `libstreamfile_t` owns one of these. All of them share the files, which are dropped when
+/// the last `libstreamfile_t` is closed.
+struct MemoryStream {
+    /// The files that vgmstream can open, which include this one.
+    files: Arc<[MemoryFile]>,
+
+    /// Index of this file in `files`.
+    index: usize,
+}
+
+impl MemoryStream {
+    fn file(&self) -> &MemoryFile {
+        &self.files[self.index]
+    }
+
+    /// Finds the index of the file that vgmstream opens with `name`.
+    fn find(&self, name: &CStr) -> Option<usize> {
+        // vgmstream frequently opens the same file again
+        if self.file().name.as_c_str() == name {
+            return Some(self.index);
+        }
+
+        self.files.iter().position(|f| f.name.as_bytes().eq_ignore_ascii_case(name.to_bytes()))
+    }
+
     fn into_libsf(self) -> NonNull<vgmstream_sys::libstreamfile_t> {
         let libsf = Box::new(vgmstream_sys::libstreamfile_t {
             user_data: Box::into_raw(Box::new(self)).cast(),
@@ -152,20 +224,31 @@ impl MemoryFile {
     ///
     /// `user_data` must be the pointer made by [`Self::into_libsf`] and not closed yet.
     unsafe fn from_user_data<'a>(user_data: *mut c_void) -> &'a Self {
+        // SAFETY: the caller makes sure that the pointer is from `Box::into_raw` and not freed.
+        // vgmstream gets only shared references from it, so no mutable reference exists.
         unsafe { &*user_data.cast::<Self>() }
     }
 
+    // The functions below are the callbacks of the `libstreamfile_t` made by [`Self::into_libsf`].
+    // vgmstream calls them with the `user_data` of that `libstreamfile_t`, and does not call them
+    // after `close`.
+
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires. `dst` must be null or valid for
+    /// writes of `length` bytes.
     unsafe extern "C" fn read(
         user_data: *mut c_void,
         dst: *mut u8,
         offset: i64,
         length: c_int,
     ) -> c_int {
+        // SAFETY: the caller makes sure that `user_data` is valid
         let this = unsafe { Self::from_user_data(user_data) };
         let (Ok(offset), Ok(length)) = (usize::try_from(offset), usize::try_from(length)) else {
             return 0;
         };
-        let Some(src) = this.data.get(offset..) else {
+        let Some(src) = this.file().data.get(offset..) else {
             return 0;
         };
 
@@ -173,38 +256,62 @@ impl MemoryFile {
         if dst.is_null() || count == 0 {
             return 0;
         }
+        // SAFETY: `src` has at least `count` bytes, and `dst` is valid for `length` bytes, which is not
+        // less than `count`. `dst` is a buffer of vgmstream, so it does not overlap the file.
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, count) };
 
         c_int::try_from(count).unwrap_or(0)
     }
 
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires.
     unsafe extern "C" fn get_size(user_data: *mut c_void) -> i64 {
+        // SAFETY: the caller makes sure that `user_data` is valid
         let this = unsafe { Self::from_user_data(user_data) };
-        i64::try_from(this.data.len()).unwrap_or(i64::MAX)
+        i64::try_from(this.file().data.len()).unwrap_or(i64::MAX)
     }
 
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires. The result is valid until `close`.
     unsafe extern "C" fn get_name(user_data: *mut c_void) -> *const c_char {
-        unsafe { Self::from_user_data(user_data) }.name.as_ptr()
+        // SAFETY: the caller makes sure that `user_data` is valid
+        unsafe { Self::from_user_data(user_data) }.file().name.as_ptr()
     }
 
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires. `filename` must be null or a string
+    /// that ends with NUL.
     unsafe extern "C" fn open(
         user_data: *mut c_void,
         filename: *const c_char,
     ) -> *mut vgmstream_sys::libstreamfile_t {
+        // SAFETY: the caller makes sure that `user_data` is valid
         let this = unsafe { Self::from_user_data(user_data) };
-        if filename.is_null() || unsafe { CStr::from_ptr(filename) } != this.name.as_c_str() {
+        if filename.is_null() {
             return std::ptr::null_mut();
         }
+        // SAFETY: `filename` is not null, and the caller makes sure that it ends with NUL
+        let Some(index) = this.find(unsafe { CStr::from_ptr(filename) }) else {
+            return std::ptr::null_mut();
+        };
 
-        Self { name: this.name.clone(), data: Arc::clone(&this.data) }.into_libsf().as_ptr()
+        Self { files: Arc::clone(&this.files), index }.into_libsf().as_ptr()
     }
 
+    /// # Safety
+    ///
+    /// `libsf` must be null or a pointer made by [`Self::into_libsf`] that is not closed yet.
     unsafe extern "C" fn close(libsf: *mut vgmstream_sys::libstreamfile_t) {
         if libsf.is_null() {
             return;
         }
 
+        // SAFETY: `into_libsf` leaked both boxes, and the caller makes sure that they are not freed yet
         let libsf = unsafe { Box::from_raw(libsf) };
+        // SAFETY: same as above
         drop(unsafe { Box::from_raw(libsf.user_data.cast::<Self>()) });
     }
 }
@@ -247,6 +354,46 @@ mod tests {
     }
 
     #[test]
+    fn test_streamfile_companions() {
+        fn size(sf: &StreamFile) -> i64 {
+            let libsf = unsafe { sf.inner.as_ref() };
+            unsafe { libsf.get_size.unwrap()(libsf.user_data) }
+        }
+        fn open(sf: &StreamFile, name: &CStr) -> Option<StreamFile> {
+            let libsf = unsafe { sf.inner.as_ref() };
+            let inner = unsafe { libsf.open.unwrap()(libsf.user_data, name.as_ptr()) };
+            NonNull::new(inner).map(|inner| StreamFile { inner })
+        }
+
+        let acb: Arc<[u8]> = vec![1; 3].into();
+        let awb: Arc<[u8]> = vec![2; 5].into();
+        for buffered in [false, true] {
+            let companions = [("dir/a.acb", Arc::clone(&acb)), ("dir/Key.bin", vec![3; 7].into())];
+            let mut sf =
+                StreamFile::from_bytes_with_companions("dir/a.awb", Arc::clone(&awb), companions)
+                    .unwrap();
+            if buffered {
+                sf = sf.buffered().unwrap();
+            }
+
+            assert_eq!(size(&sf), 5);
+            assert_eq!(open(&sf, c"dir/key.bin").as_ref().map(size), Some(7));
+            assert!(open(&sf, c"a.acb").is_none());
+            assert!(open(&sf, c"dir/b.acb").is_none());
+
+            // a companion can open all the files, also after the first stream is closed
+            let companion = open(&sf, c"dir/a.acb").unwrap();
+            drop(sf);
+            assert_eq!(size(&companion), 3);
+            assert_eq!(open(&companion, c"dir/a.acb").as_ref().map(size), Some(3));
+            assert_eq!(open(&companion, c"dir/a.awb").as_ref().map(size), Some(5));
+        }
+
+        // all the streams are closed
+        assert_eq!((Arc::strong_count(&acb), Arc::strong_count(&awb)), (1, 1));
+    }
+
+    #[test]
     fn test_streamfile_open_long_path() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a", "\u{4e0b}\u{8f09}"] {
@@ -279,5 +426,8 @@ mod tests {
     fn test_streamfile_nul_byte() {
         assert!(matches!(StreamFile::open("a\0.acb"), Err(Error::NulByte("path"))));
         assert!(matches!(StreamFile::from_bytes("a\0.acb", []), Err(Error::NulByte("name"))));
+
+        let result = StreamFile::from_bytes_with_companions("a.awb", [], [("a\0.acb", [])]);
+        assert!(matches!(result, Err(Error::NulByte("name"))));
     }
 }

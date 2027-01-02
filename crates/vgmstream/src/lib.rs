@@ -1,6 +1,7 @@
 //! Rust bindings for low level [`vgmstream_sys`] crate.
 
-#![warn(clippy::all, clippy::pedantic)]
+// this crate wraps a C library
+#![allow(unsafe_code)]
 #![allow(clippy::struct_excessive_bools, clippy::cast_sign_loss, clippy::cast_possible_wrap)]
 
 mod error;
@@ -306,7 +307,7 @@ impl VgmStream {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InitializationFailed`] if the initialization failed.
+    /// Returns [`Error::VgmStream`] if the initialization failed.
     ///
     /// # Example
     ///

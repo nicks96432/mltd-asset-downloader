@@ -1,16 +1,16 @@
 # MLTD Tools
 
-[![GitHub Build Status](https://img.shields.io/github/actions/workflow/status/nicks96432/mltd-asset-downloader/build.yaml)][build status]
-![GitHub Repo stars](https://img.shields.io/github/stars/nicks96432/mltd-asset-downloader)
-![GitHub top language](https://img.shields.io/github/languages/top/nicks96432/mltd-asset-downloader)
-[![License](https://img.shields.io/github/license/nicks96432/mltd-asset-downloader)](LICENSE)
+[![GitHub Build Status](https://img.shields.io/github/actions/workflow/status/nicks96432/mltd-tools/build.yaml)][build status]
+![GitHub Repo stars](https://img.shields.io/github/stars/nicks96432/mltd-tools)
+![GitHub top language](https://img.shields.io/github/languages/top/nicks96432/mltd-tools)
+[![License](https://img.shields.io/github/license/nicks96432/mltd-tools)](LICENSE)
 
 
-[build status]: https://github.com/nicks96432/mltd-asset-downloader/actions/workflows/build.yaml
+[build status]: https://github.com/nicks96432/mltd-tools/actions/workflows/build.yaml
 
 English | [繁體中文](README.zh-TW.md)
 
-A game asset downloader and extractor for THE iDOLM@STER® MILLION LIVE! THEATER DAYS (MLTD) written in Rust.
+Tools related to the game assets of THE iDOLM@STER® MILLION LIVE! THEATER DAYS (MLTD), written in Rust.
 
 ## Why
 
@@ -27,10 +27,10 @@ A CLI made for assets in THE iDOLM@STER® MILLION LIVE! THEATER DAYS (MLTD)
 Usage: mltd [OPTIONS] <COMMAND>
 
 Commands:
-  decode    Decrypt text and audio assets
-  download  Download assets from MLTD asset server
-  unpack    Unpack files from MLTD asset bundles
-  manifest  Download manifest from MLTD asset server
+  manifest  List, download and compare asset manifests
+  asset     Download assets
+  bundle    List and unpack Unity asset bundles
+  decode    Decrypt text files and decode audio files
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -40,11 +40,27 @@ Options:
   -V, --version     Print version
 ```
 
+For example:
+
+```shell
+# download the latest Android assets that have `014mir` in their names to ./assets
+mltd asset download android --include '*014mir*'
+
+# list the objects in the bundles, as tab-separated values
+mltd bundle list 'assets/*.unity3d'
+
+# unpack the bundles to ./output, then decrypt the texts and decode the audio
+mltd bundle unpack 'assets/*.unity3d'
+
+# decode files that are already unpacked
+mltd decode 'output/**/*.acb'
+```
+
 ## Get Started
 
 1. Download executable (glibc 2.39 or later is required on Linux)
-    - [Github latest release](https://github.com/nicks96432/mltd-asset-downloader/releases/latest)
-    - [main branch CI build](https://nightly.link/nicks96432/mltd-asset-downloader/workflows/build.yaml/main)
+    - [Github latest release](https://github.com/nicks96432/mltd-tools/releases/latest)
+    - [main branch CI build](https://nightly.link/nicks96432/mltd-tools/workflows/build.yaml/main)
 2. Install FFmpeg 9.x shared library
     - [FFmpeg official link](https://www.ffmpeg.org/download.html)
     - Make sure FFmpeg shared library is in your `PATH` (Windows) or `LD_LIBRARY_PATH` (Linux)
@@ -58,10 +74,6 @@ Options:
     - Homebrew just [dropped support for Intel Macs](https://brew.sh/2026/09/13/homebrew-7.0.0/), so we use 
       [MacPorts](https://www.macports.org/install.php) instead. Use `sudo port install ffmpeg`.
       The executable cannot use FFmpeg from Homebrew.
-3. Download [AssetRipper](https://github.com/AssetRipper/AssetRipper) to extract
-   assets in case it cannot extract files successfully (deprecated — will be removed in v4.0)
-    - decompress the zip file and rename the folder to `./AssetRipper`.
-    - you can also specify the path via the `--asset-ripper-path` option.
 
 ## Build From Source
 
@@ -83,12 +95,25 @@ The following tools are required:
 To compile:
 
 ```shell
-git clone --recurse-submodules https://github.com/nicks96432/mltd-asset-downloader.git
-cd mltd-asset-downloader
+git clone --recurse-submodules https://github.com/nicks96432/mltd-tools.git
+cd mltd-tools
 cargo build --release
 ```
 
 The executable will be in the `target/release` directory.
+
+### WebAssembly component
+
+Releases also include `mltd-wasm-<version>.wasm`, a WebAssembly component that reads manifests, bundles,
+texts and audio in memory.
+
+To compile it, install the `wasm32-wasip2` target and [WASI SDK](https://github.com/WebAssembly/wasi-sdk) 34, and
+set the `WASI_SDK_PATH` environment variable to the directory of the SDK. FFmpeg is not necessary.
+
+```shell
+rustup target add wasm32-wasip2
+cargo build -p mltd-wasm --release --target wasm32-wasip2
+```
 
 ## License
 

@@ -1,0 +1,50 @@
+[package]
+name = "mltd-decode"
+version.workspace = true
+description = "Text and audio decoding of MLTD assets"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+default = ["audio", "text"]
+# decodes audio to PCM samples with vgmstream
+audio = ["dep:vgmstream"]
+# transcodes audio to files with FFmpeg
+ffmpeg = [
+  "audio",
+  "dep:ahash",
+  "dep:ffmpeg-next",
+  "dep:mltd-util",
+  "dep:rayon",
+  "dep:tracing",
+]
+# encrypts and decrypts text
+text = [
+  "dep:aes",
+  "dep:cbc",
+  "dep:mltd-util",
+  "dep:tracing",
+]
+
+[dependencies]
+aes = { workspace = true, optional = true }
+ahash = { workspace = true, optional = true }
+cbc = { workspace = true, optional = true }
+ffmpeg-next = { workspace = true, optional = true }
+mltd-util = { workspace = true, features = ["fs"], optional = true }
+rayon = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing = { workspace = true, optional = true }
+vgmstream = { workspace = true, optional = true }
+
+[dev-dependencies]
+assert_fs.workspace = true
+mltd-unity.workspace = true
+pbkdf2.workspace = true
+sha1.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

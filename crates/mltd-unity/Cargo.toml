@@ -1,0 +1,27 @@
+[package]
+name = "mltd-unity"
+version.workspace = true
+description = "Pure Rust reader of the Unity asset bundles of MLTD"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+ahash.workspace = true
+image.workspace = true
+mltd-util.workspace = true
+rabex.workspace = true
+regex.workspace = true
+serde.workspace = true
+texture2ddecoder.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+image = { workspace = true, features = ["png"] }
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

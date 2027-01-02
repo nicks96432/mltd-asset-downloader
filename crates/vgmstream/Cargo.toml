@@ -1,15 +1,20 @@
 [package]
 name = "vgmstream"
-version = "0.4.0"
+version.workspace = true
+description = "Rust bindings for libvgmstream"
 homepage = "https://vgmstream.org/"
 edition.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 
 [dependencies]
-bitflags = "2.13.4"
-thiserror = "2.0.31"
-vgmstream-sys = { path = "../vgmstream-sys" }
+bitflags.workspace = true
+thiserror.workspace = true
+vgmstream-sys.workspace = true
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile.workspace = true
+
+[lints]
+workspace = true
