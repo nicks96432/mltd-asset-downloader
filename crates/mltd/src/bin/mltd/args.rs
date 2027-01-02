@@ -1,9 +1,12 @@
 //! Arguments that more than one command uses.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Result, anyhow};
 use clap::{Args, ValueEnum};
 use mltd::assets::asset::Platform;
 use mltd::decode::audio::AudioOptions;
+use mltd::pipeline::AssetClass;
 
 /// Platform variant accepted on the command line.
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -22,6 +25,42 @@ impl From<PlatformArg> for Platform {
             PlatformArg::Android => Self::Android,
             PlatformArg::IOS => Self::IOS,
         }
+    }
+}
+
+/// Class of assets accepted on the command line.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+#[value(rename_all = "verbatim")]
+pub enum ClassArg {
+    /// Texts, audio and other data
+    TextAsset,
+
+    /// Images, with the puzzles solved and the four-panel comics put together
+    Texture2D,
+}
+
+impl From<ClassArg> for AssetClass {
+    fn from(value: ClassArg) -> Self {
+        match value {
+            ClassArg::TextAsset => Self::TextAsset,
+            ClassArg::Texture2D => Self::Texture2D,
+        }
+    }
+}
+
+/// Selection of the objects by their class.
+#[derive(Debug, Args)]
+pub struct ClassArgs {
+    /// Use only the objects of these classes, which are separated by commas
+    #[arg(long = "class", value_name = "CLASS,...", display_order = 2)]
+    #[arg(value_enum, value_delimiter = ',')]
+    pub classes: Vec<ClassArg>,
+}
+
+impl ClassArgs {
+    /// Gets the selected classes, which are empty if the option is not used and has no default.
+    pub fn to_set(&self) -> BTreeSet<AssetClass> {
+        self.classes.iter().copied().map(AssetClass::from).collect()
     }
 }
 

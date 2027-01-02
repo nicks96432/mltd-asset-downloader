@@ -1,17 +1,26 @@
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use anyhow::{Result, anyhow};
 use clap::Args;
 use mltd::decode::audio::AudioOptions;
-use mltd::pipeline::{Options, unpack_all};
+use mltd::pipeline::{AssetClass, Options, unpack_all};
 use mltd::unity::RabexExtractor;
 
-use crate::args::AudioArgs;
+use crate::args::{AudioArgs, ClassArgs};
 use crate::util::{default_parallel, glob_files};
+
+/// Default value of `--class`.
+///
+/// It is one value, so that the help text shows it with the commas.
+static DEFAULT_CLASSES: LazyLock<String> = LazyLock::new(|| {
+    AssetClass::DEFAULT.iter().map(|class| class.name()).collect::<Vec<_>>().join(",")
+});
 
 #[derive(Debug, Args)]
 #[command(arg_required_else_help = true)]
+#[command(mut_arg("classes", |arg| arg.default_value(DEFAULT_CLASSES.as_str())))]
 pub struct BundleUnpackArgs {
     /// The asset bundles to unpack, which can be glob patterns
     #[arg(value_name = "PATH", num_args = 1.., required = true)]
@@ -24,6 +33,9 @@ pub struct BundleUnpackArgs {
     #[arg(short, long, value_name = "DIR", display_order = 1)]
     #[arg(default_value_os_t = PathBuf::from("output"))]
     pub output: PathBuf,
+
+    #[command(flatten)]
+    pub classes: ClassArgs,
 
     /// Write text and audio assets as they are, without decryption and decoding
     #[arg(long, display_order = 2)]
@@ -58,6 +70,7 @@ fn parse_image_format(s: &str) -> Result<image::ImageFormat> {
 impl From<&BundleUnpackArgs> for Options {
     fn from(args: &BundleUnpackArgs) -> Self {
         let mut options = Self::new(args.output.clone());
+        options.classes = args.classes.to_set();
         options.image_format = args.image_ext;
         options.decrypt_text = !args.raw;
         options.decode_audio = !args.raw;
