@@ -23,6 +23,7 @@ impl Error {
     pub fn kind(&self) -> ErrorKind {
         match self.repr.as_ref() {
             Repr::Io { .. } => ErrorKind::Io,
+            Repr::Bundle(BundleError::UnsupportedTextureFormat(_)) => ErrorKind::Unsupported,
             Repr::Bundle(_) => ErrorKind::Bundle,
             Repr::Puzzle(_) => ErrorKind::Puzzle,
             Repr::TypeTree(_) => ErrorKind::TypeTree,
@@ -51,8 +52,11 @@ pub enum ErrorKind {
     /// Puzzle solving failed.
     Puzzle,
 
-    /// A type tree is invalid, or it does not match the object.
+    /// A type tree does not exist, is invalid, or does not match the object.
     TypeTree,
+
+    /// This version of the crate cannot decode the format of a texture.
+    Unsupported,
 }
 
 /// What went wrong, and its source.

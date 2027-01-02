@@ -1,8 +1,7 @@
 //! Reading Unity asset bundles.
 //!
 //! An [`Extractor`] loads a bundle file into a [`Bundle`], which lists the [`Object`]s in the
-//! bundle and reads their contents. A bundle borrows the extractor, so an extractor holds one
-//! bundle at a time, and the bundle is unloaded when it is dropped.
+//! bundle and reads their contents. The bundle is unloaded when it is dropped.
 //!
 //! [`compose`] puts the images together that are cut into the sprites or the textures of a bundle.
 
@@ -108,7 +107,7 @@ pub struct Object {
     /// Name of the object.
     pub name: String,
 
-    /// Original path of the object before bundled.
+    /// Original path of the object before bundled, if the bundle records it.
     pub orig_path: Option<String>,
 
     /// Index of the serialized file the object belongs to, which is meaningful to the bundle only.
@@ -197,21 +196,6 @@ pub trait Bundle {
     ///
     /// This method fails if the object cannot be read.
     fn sprite(&self, object: &Object) -> Result<Sprite>;
-}
-
-/// Replaces the characters of `name` that are not allowed in a file name.
-///
-/// # Example
-///
-/// ```
-/// use mltd_unity::sanitize_file_name;
-///
-/// assert_eq!(sanitize_file_name("song_bgm"), "song_bgm");
-/// assert_eq!(sanitize_file_name("../..\\C:x\0"), ".._.._C_x_");
-/// ```
-#[must_use]
-pub fn sanitize_file_name(name: &str) -> String {
-    name.replace(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c), "_")
 }
 
 /// Shows the logs of this crate in the tests.

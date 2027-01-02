@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 ahash.workspace = true
 image.workspace = true
+mltd-util.workspace = true
 rabex.workspace = true
 regex.workspace = true
 serde.workspace = true

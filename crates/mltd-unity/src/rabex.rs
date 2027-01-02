@@ -1,5 +1,6 @@
 //! Extractor backed by the pure Rust [`rabex`] crate.
 
+use std::borrow::Cow;
 use std::fmt::{Debug, Formatter};
 use std::io::Cursor;
 use std::path::Path;
@@ -7,6 +8,7 @@ use std::sync::Arc;
 
 use ahash::{HashMap, HashMapExt};
 use image::DynamicImage;
+use mltd_util::sanitize_path;
 use rabex::files::SerializedFile;
 use rabex::files::bundlefile::{BundleFileReader, ExtractionConfig};
 use rabex::files::serializedfile::ObjectInfo;
@@ -14,6 +16,7 @@ use rabex::files::unityfile::FileEntry;
 use rabex::objects::ClassId;
 use rabex::serde_typetree;
 use rabex::tpk::TpkTypeTreeBlob;
+use rabex::typetree::TypeTreeProvider as RabexProvider;
 use rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -21,24 +24,13 @@ use serde::de::DeserializeOwned;
 use crate::bundle_error::BundleError;
 use crate::error::{Repr, Result};
 use crate::float::Float;
-use crate::texture::{Bytes, Int, decode_texture};
-use crate::typetree::{DynProvider, TypeTreeError, TypeTreeProvider, validate_tree};
-use crate::{Bundle, Class, Extractor, Object, Rect, Sprite, sanitize_file_name};
+use crate::texture::{Bytes, Int, TextureError, decode_texture};
+use crate::typetree::{
+    Script, Sources, TypeTreeError, TypeTreeNode, TypeTreeProvider, UnityVersion, validate_tree,
+};
+use crate::{Bundle, Class, Extractor, Object, Rect, Sprite};
 
-type TypeTrees = TypeTreeCache<DynProvider>;
-
-/// Makes a path read from a bundle safe to join with the output directory.
-fn sanitize_path(path: &str) -> String {
-    path.split(['/', '\\'])
-        .filter(|part| !matches!(*part, "" | "." | ".."))
-        .map(sanitize_file_name)
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn original_path(container_path: &str) -> String {
-    sanitize_path(container_path)
-}
+type TypeTrees = TypeTreeCache<Sources>;
 
 #[derive(Deserialize)]
 #[allow(non_snake_case)]
@@ -52,6 +44,20 @@ struct Named {
 struct PPtrData {
     m_FileID: i32,
     m_PathID: i64,
+}
+
+#[derive(Deserialize)]
+#[allow(non_snake_case)]
+struct ScriptPointer {
+    m_Script: PPtrData,
+}
+
+#[derive(Deserialize)]
+#[allow(non_snake_case, clippy::struct_field_names)]
+struct MonoScriptData {
+    m_ClassName: String,
+    m_Namespace: String,
+    m_AssemblyName: String,
 }
 
 #[derive(Deserialize)]
@@ -149,7 +155,7 @@ fn container_paths(bundle: &AssetBundleData) -> HashMap<i64, String> {
     // the asset the entry points to takes priority over assets that are only preloaded by it
     for (path, entry) in &bundle.m_Container {
         if entry.asset.m_FileID == 0 {
-            paths.entry(entry.asset.m_PathID).or_insert_with(|| original_path(path));
+            paths.entry(entry.asset.m_PathID).or_insert_with(|| sanitize_path(path));
         }
     }
     for (path, entry) in &bundle.m_Container {
@@ -160,7 +166,7 @@ fn container_paths(bundle: &AssetBundleData) -> HashMap<i64, String> {
         };
         let range = bundle.m_PreloadTable.iter().skip(start).take(len);
         for ptr in range.filter(|p| p.m_FileID == 0) {
-            paths.entry(ptr.m_PathID).or_insert_with(|| original_path(path));
+            paths.entry(ptr.m_PathID).or_insert_with(|| sanitize_path(path));
         }
     }
 
@@ -195,23 +201,7 @@ fn list_objects(
         let orig_path = if object.m_ClassID == ClassId::AssetBundle {
             None
         } else {
-            Some(container.get(&object.m_PathID).cloned().unwrap_or_else(|| {
-                let safe_name = sanitize_path(&name);
-                let fallback = match class {
-                    // the CLI strips the `.bytes` suffix of text assets
-                    "TextAsset" => format!("assets/{class}/{safe_name}.bytes"),
-                    _ => format!("assets/{class}/{safe_name}"),
-                };
-                tracing::trace!(
-                    path_id = object.m_PathID,
-                    class,
-                    name,
-                    path = fallback,
-                    "not in the container, using a path made from the class and name"
-                );
-
-                fallback
-            }))
+            container.get(&object.m_PathID).cloned()
         };
 
         objects.push(Object::new(
@@ -228,6 +218,8 @@ fn list_objects(
 
 /// A serialized file inside a bundle.
 struct Collection {
+    /// Name of the file in the bundle.
+    name: String,
     /// Decompressed bytes of the serialized file.
     data: Vec<u8>,
     file: SerializedFile,
@@ -265,33 +257,47 @@ impl RabexExtractor {
     /// ```
     #[must_use]
     pub fn new() -> Self {
-        Self::with_type_trees(TpkTypeTreeBlob::embedded())
+        Self::from_provider(None)
     }
 
     /// Creates a new extractor that gets the type trees of stripped bundles from `provider`.
+    ///
+    /// The embedded type tree database is used if the provider does not have a type tree.
     ///
     /// # Example
     ///
     /// ```
     /// use std::borrow::Cow;
+    /// use std::collections::HashMap;
     ///
     /// use mltd_unity::RabexExtractor;
-    /// use mltd_unity::typetree::{ClassId, TypeTreeNode, TypeTreeProvider, UnityVersion};
+    /// use mltd_unity::typetree::{ClassId, Script, TypeTreeNode, TypeTreeProvider, UnityVersion};
     ///
-    /// struct NoTypeTrees;
+    /// /// Type trees of the scripts by the name of the class.
+    /// struct ScriptTypeTrees(HashMap<String, TypeTreeNode>);
     ///
-    /// impl TypeTreeProvider for NoTypeTrees {
-    ///     fn get_typetree_node(&self, _: ClassId, _: &UnityVersion) -> Option<Cow<'_, TypeTreeNode>> {
-    ///         None
+    /// impl TypeTreeProvider for ScriptTypeTrees {
+    ///     fn type_tree(
+    ///         &self,
+    ///         _: ClassId,
+    ///         script: Option<&Script>,
+    ///         _: &UnityVersion,
+    ///     ) -> Option<Cow<'_, TypeTreeNode>> {
+    ///         self.0.get(&script?.class_name).map(Cow::Borrowed)
     ///     }
     /// }
     ///
-    /// // only reads the bundles that have type trees
-    /// let extractor = RabexExtractor::with_type_trees(NoTypeTrees);
+    /// let extractor = RabexExtractor::with_type_trees(ScriptTypeTrees(HashMap::new()));
     /// ```
     #[must_use]
     pub fn with_type_trees(provider: impl TypeTreeProvider + Send + Sync + 'static) -> Self {
-        Self { type_trees: Arc::new(TypeTreeCache::new(DynProvider(Box::new(provider)))) }
+        Self::from_provider(Some(Box::new(provider)))
+    }
+
+    fn from_provider(provider: Option<Box<dyn TypeTreeProvider + Send + Sync>>) -> Self {
+        let sources = Sources { provider, embedded: TpkTypeTreeBlob::embedded() };
+
+        Self { type_trees: Arc::new(TypeTreeCache::new(sources)) }
     }
 
     /// Creates `count` extractors sharing one type tree database.
@@ -356,7 +362,8 @@ impl RabexBundle {
 
     fn from_bytes(extractor: &RabexExtractor, bytes: Vec<u8>, path: Option<&Path>) -> Result<Self> {
         let type_trees = extractor.type_trees.as_ref();
-        tracing::trace!(input = ?path, bytes = bytes.len(), "opening bundle");
+        let input = path.map(|path| tracing::field::display(path.display()));
+        tracing::trace!(input, bytes = bytes.len(), "opening bundle");
         // rabex panics on the other signatures (UnityWeb, UnityRaw, ...) instead of returning an error
         if !bytes.starts_with(b"UnityFS\0") {
             return Err(BundleError::NotUnityFs.into());
@@ -399,7 +406,7 @@ impl RabexBundle {
             );
 
             objects.extend(listed);
-            collections.push(Collection { data, file });
+            collections.push(Collection { name: entry.path.clone(), data, file });
         }
 
         Ok(Self { type_trees: Arc::clone(&extractor.type_trees), reader, collections, objects })
@@ -431,8 +438,8 @@ impl RabexBundle {
     /// `m_GameObject`, `m_Enabled`, `m_Script` and `m_Name`.
     ///
     /// The type tree comes from the bundle, and it has the fields of the script. If the bundle does
-    /// not have type trees, the type tree comes from the [`TypeTreeProvider`] of the extractor. The
-    /// default one does not know the scripts, so it is sufficient only for scripts without fields.
+    /// not have type trees, the type tree comes from the [`TypeTreeProvider`] of the extractor. If the
+    /// provider does not know the script, the type tree is sufficient only for scripts without fields.
     ///
     /// # Errors
     ///
@@ -471,10 +478,11 @@ impl RabexBundle {
             return Err(BundleError::UnsupportedClass(class, "MonoBehaviour").into());
         }
 
+        let provider = ScriptTypeTrees { bundle: self, collection, info };
         let tree = collection
             .file
-            .get_typetree_for(info, &*self.type_trees)
-            .map_err(|e| BundleError::corrupted("get the type tree of MonoBehaviour", e))?;
+            .get_typetree_for(info, &provider)
+            .map_err(|source| TypeTreeError::NotFound { path_id: info.m_PathID, source })?;
         validate_tree(&tree)?;
 
         let start = usize::try_from(info.m_Offset).ok();
@@ -494,6 +502,46 @@ impl RabexBundle {
         }
 
         Ok(value)
+    }
+
+    /// Gets the script of the `MonoBehaviour` object `info` in `collection`.
+    ///
+    /// Returns [`None`] if the script is not in this bundle or cannot be read.
+    fn script(&self, collection: &Collection, info: &ObjectInfo) -> Option<Script> {
+        let read_error = |e: &dyn std::error::Error| {
+            tracing::debug!(error = %e, path_id = info.m_PathID, "cannot read the script of the object");
+        };
+
+        let ScriptPointer { m_Script: pointer } = collection
+            .file
+            .read(info, &*self.type_trees, &mut Cursor::new(&collection.data))
+            .inspect_err(|e| read_error(e))
+            .ok()?;
+
+        let collection = match usize::try_from(pointer.m_FileID).ok()?.checked_sub(1) {
+            None => collection,
+            Some(index) => {
+                // for example, `archive:/CAB-1/CAB-1` or `globalgamemanagers.assets`
+                let path = collection.file.m_Externals.get(index)?.pathName.as_str();
+                let name = path.rsplit('/').next().unwrap_or_default();
+                self.collections.iter().find(|c| c.name.eq_ignore_ascii_case(name))?
+            }
+        };
+        let script = collection
+            .file
+            .get_object_info(pointer.m_PathID)
+            .filter(|script| script.m_ClassID == ClassId::MonoScript)?;
+        let script: MonoScriptData = collection
+            .file
+            .read(script, &*self.type_trees, &mut Cursor::new(&collection.data))
+            .inspect_err(|e| read_error(e))
+            .ok()?;
+
+        Some(Script {
+            assembly_name: script.m_AssemblyName,
+            namespace: script.m_Namespace,
+            class_name: script.m_ClassName,
+        })
     }
 
     /// Makes sure that the object is of the `expected` class.
@@ -533,6 +581,33 @@ impl RabexBundle {
         }
 
         Ok(data)
+    }
+}
+
+/// The type trees for one `MonoBehaviour` object, if the bundle does not have them.
+struct ScriptTypeTrees<'a> {
+    bundle: &'a RabexBundle,
+    collection: &'a Collection,
+    info: &'a ObjectInfo,
+}
+
+impl RabexProvider for ScriptTypeTrees<'_> {
+    fn get_typetree_node(
+        &self,
+        class_id: ClassId,
+        target_version: &UnityVersion,
+    ) -> Option<Cow<'_, TypeTreeNode>> {
+        let type_trees = &self.bundle.type_trees;
+
+        type_trees
+            .inner
+            .provider
+            .as_ref()
+            .and_then(|provider| {
+                let script = self.bundle.script(self.collection, self.info)?;
+                provider.type_tree(class_id, Some(&script), target_version)
+            })
+            .or_else(|| type_trees.get_typetree_node(class_id, target_version))
     }
 }
 
@@ -586,7 +661,12 @@ impl Bundle for RabexBundle {
             dimension(texture.m_Height)?,
             data,
         )
-        .map_err(|e| BundleError::corrupted("decode Texture2D", e))?;
+        .map_err(|e| match e {
+            TextureError::UnsupportedFormat(format) => {
+                BundleError::UnsupportedTextureFormat(format)
+            }
+            e @ TextureError::Invalid(_) => BundleError::corrupted("decode Texture2D", e),
+        })?;
 
         // Unity textures are bottom-up
         image::imageops::flip_vertical_in_place(&mut image);
@@ -722,13 +802,6 @@ mod tests {
         let bundle = extractor.load(&path).unwrap();
 
         assert!(bundle.texture(&case.object).is_err());
-    }
-
-    #[test]
-    fn test_sanitize_path() {
-        assert_eq!(super::original_path("assets/a/b.png"), "assets/a/b.png");
-        assert_eq!(super::original_path("assets/../../x"), "assets/x");
-        assert_eq!(super::sanitize_path("C:\\x/./y?z"), "C_/x/y_z");
     }
 
     #[test]

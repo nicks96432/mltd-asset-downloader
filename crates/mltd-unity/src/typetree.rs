@@ -1,24 +1,64 @@
 //! Type trees, which describe the fields of the objects in a bundle.
 //!
-//! A bundle usually has the type trees of its objects. If they are stripped, they come from the
-//! [`TypeTreeProvider`] of the extractor, see
-//! [`RabexExtractor::with_type_trees`](crate::RabexExtractor::with_type_trees).
+//! The type tree of an object comes from the first of these sources that has it:
 //!
-//! A provider finds a type tree by the class of the object only. Thus it cannot tell the scripts of
-//! `MonoBehaviour` objects apart, which have different fields. This has no effect on the bundles from
-//! the MLTD asset server, because they have their type trees.
+//! 1. the bundle, which usually has the type trees of its objects
+//! 2. the [`TypeTreeProvider`] of the extractor, see
+//!    [`RabexExtractor::with_type_trees`](crate::RabexExtractor::with_type_trees)
+//! 3. the embedded database, which has the classes of Unity but not the fields of the scripts
+//!
+//! The bundles from the MLTD asset server have their type trees. Other files can be stripped, for
+//! example `data.unity3d` in the APK. To read the scripts in them, a provider is necessary.
 
 use std::borrow::Cow;
 
 pub use rabex::UnityVersion;
 pub use rabex::objects::ClassId;
-pub use rabex::typetree::{TypeTreeNode, TypeTreeProvider};
+use rabex::tpk::TpkTypeTreeBlob;
+pub use rabex::typetree::TypeTreeNode;
+use rabex::typetree::TypeTreeProvider as RabexProvider;
 
 use crate::error::{Repr, Result};
+
+/// The script of a `MonoBehaviour` object, which tells the fields of the object.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Script {
+    /// Name of the assembly as the file records it, for example `Assembly-CSharp` or
+    /// `Assembly-CSharp.dll`.
+    pub assembly_name: String,
+
+    /// Namespace of the class, which is empty for the global namespace.
+    pub namespace: String,
+
+    /// Name of the class.
+    pub class_name: String,
+}
+
+/// A source of the type trees that the bundles do not have.
+pub trait TypeTreeProvider {
+    /// Gets the type tree for the objects of `class_id` that Unity `version` wrote.
+    ///
+    /// `script` is the script of the object if `class_id` is [`ClassId::MonoBehaviour`], and [`None`]
+    /// if not. The type tree of a script must also have the fields that all `MonoBehaviour` objects
+    /// have.
+    ///
+    /// If the result is [`None`], the type tree comes from the embedded database.
+    fn type_tree(
+        &self,
+        class_id: ClassId,
+        script: Option<&Script>,
+        version: &UnityVersion,
+    ) -> Option<Cow<'_, TypeTreeNode>>;
+}
 
 /// A type tree cannot be used to read an object.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TypeTreeError {
+    /// No source has the type tree.
+    #[error("cannot find the type tree of object {path_id}")]
+    NotFound { path_id: i64, source: rabex::files::serializedfile::Error },
+
     /// The type tree is invalid.
     #[error("type tree is invalid: {0}")]
     Invalid(&'static str),
@@ -34,16 +74,27 @@ impl From<TypeTreeError> for crate::Error {
     }
 }
 
-/// A [`TypeTreeProvider`] of any type, which can be shared between threads.
-pub(crate) struct DynProvider(pub Box<dyn TypeTreeProvider + Send + Sync>);
+/// The sources of the type trees that a bundle does not have.
+pub(crate) struct Sources {
+    pub provider: Option<Box<dyn TypeTreeProvider + Send + Sync>>,
+    pub embedded: TpkTypeTreeBlob,
+}
 
-impl TypeTreeProvider for DynProvider {
+impl RabexProvider for Sources {
+    /// Gets the type tree of a class.
+    ///
+    /// The type tree of `MonoBehaviour` has only the fields that all scripts have, because the script
+    /// is not known here.
     fn get_typetree_node(
         &self,
         class_id: ClassId,
         target_version: &UnityVersion,
     ) -> Option<Cow<'_, TypeTreeNode>> {
-        self.0.get_typetree_node(class_id, target_version)
+        self.provider
+            .as_ref()
+            .filter(|_| class_id != ClassId::MonoBehaviour)
+            .and_then(|provider| provider.type_tree(class_id, None, target_version))
+            .or_else(|| RabexProvider::get_typetree_node(&self.embedded, class_id, target_version))
     }
 }
 

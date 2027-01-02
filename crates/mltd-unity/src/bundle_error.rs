@@ -21,6 +21,10 @@ pub(crate) enum BundleError {
     #[error("cannot read object of class {0} as {1}")]
     UnsupportedClass(String, &'static str),
 
+    /// The format of the texture cannot be decoded.
+    #[error("unsupported texture format {0}")]
+    UnsupportedTextureFormat(i32),
+
     /// The bundle ends unexpectedly.
     #[error("{0} is truncated")]
     Truncated(&'static str),
