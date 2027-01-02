@@ -8,12 +8,13 @@ use std::str::FromStr;
 use {
     crate::error::Result,
     crate::net::{Error as NetworkError, MatsuriApiClient},
-    crate::util::{Progress, ProgressReadAdapter},
+    crate::util::{Progress, ProgressReadAdapter, persist, safe_join, temp_file_for},
     futures_util::TryStreamExt,
     reqwest::header::HeaderMap,
     std::io::{self, Cursor},
-    std::path::{Path, PathBuf},
+    std::path::Path,
     std::sync::LazyLock,
+    std::time::Duration,
     tokio::fs::File,
     tokio::io::{AsyncWriteExt, BufWriter},
     tokio_util::compat::FuturesAsyncReadCompatExt,
@@ -76,11 +77,16 @@ impl AssetInfo {
     }
 
     fn to_url(&self) -> reqwest::Url {
-        reqwest::Url::parse(&format!(
-            "{}/{}/production/2018/{}/{}",
-            ASSET_URL_BASE, self.version.version, self.platform, self.filename
-        ))
-        .unwrap()
+        let mut url = reqwest::Url::parse(ASSET_URL_BASE).expect("base url should be valid");
+        let version = self.version.version.to_string();
+        url.path_segments_mut().expect("base url should be hierarchical").extend([
+            &*version,
+            "production",
+            "2018",
+            self.platform.as_str(),
+            &*self.filename,
+        ]);
+        url
     }
 }
 
@@ -104,7 +110,14 @@ impl Asset<'_> {
     ///
     /// - [`crate::ErrorKind::Network`]: if it cannot send request to MLTD asset server.
     async fn send_request(asset_info: &AssetInfo) -> Result<reqwest::Response> {
-        static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+        static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+            reqwest::Client::builder()
+                .https_only(true)
+                .connect_timeout(Duration::from_secs(30))
+                .read_timeout(Duration::from_secs(60))
+                .build()
+                .expect("http client should be valid")
+        });
 
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -167,8 +180,9 @@ impl Asset<'_> {
     ) -> Result<Self> {
         let res = Self::send_request(&asset_info).await?;
 
+        let expected_len = res.content_length();
         if let Some(progress) = progress.as_deref_mut() {
-            progress.set_length(res.content_length().unwrap_or(0));
+            progress.set_length(expected_len.unwrap_or(0));
         }
 
         tracing::debug!(filename = asset_info.filename, "download to buf");
@@ -178,9 +192,22 @@ impl Asset<'_> {
         let mut stream_reader = ProgressReadAdapter::new(stream_reader, progress);
 
         let mut buf = Cursor::new(Vec::new());
-        tokio::io::copy(&mut stream_reader, &mut buf)
+        let copied = tokio::io::copy(&mut stream_reader, &mut buf)
             .await
             .map_err(|e| Repr::io("download asset", None, e))?;
+        if let Some(expected_len) = expected_len
+            && copied != expected_len
+        {
+            return Err(Repr::io(
+                "download asset",
+                None,
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("expected {expected_len} bytes, got {copied} bytes"),
+                ),
+            )
+            .into());
+        }
         tracing::debug!(filename = asset_info.filename, bytes = buf.get_ref().len(), "downloaded");
 
         Ok(Self { data: Cow::from(buf.into_inner()), info: asset_info })
@@ -220,13 +247,28 @@ impl Asset<'_> {
         output: Option<&Path>,
         mut progress: Option<&mut dyn Progress>,
     ) -> Result<()> {
-        let output = output.unwrap_or_else(|| asset_info.filename.as_ref());
+        let default_output;
+        let output = if let Some(path) = output {
+            path
+        } else {
+            default_output = safe_join(Path::new("."), &asset_info.filename)?;
+            if default_output.file_name().is_none() {
+                return Err(Repr::io(
+                    "download asset to",
+                    Some(&default_output),
+                    io::Error::new(io::ErrorKind::InvalidInput, "invalid asset filename"),
+                )
+                .into());
+            }
+            &default_output
+        };
 
         // send the request first so that a failed request does not leave an empty file behind
         let res = Self::send_request(asset_info).await?;
 
+        let expected_len = res.content_length();
         if let Some(progress) = progress.as_deref_mut() {
-            progress.set_length(res.content_length().unwrap_or(0));
+            progress.set_length(expected_len.unwrap_or(0));
         }
 
         if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -235,30 +277,36 @@ impl Asset<'_> {
                 .map_err(|e| Repr::io("create directory", Some(parent), e))?;
         }
 
-        let mut part_name = output.as_os_str().to_owned();
-        part_name.push(".part");
-        let part_path = PathBuf::from(part_name);
+        let mut temp_path = temp_file_for(output, ".part")
+            .map_err(|e| Repr::io("download asset to", Some(output), e))?;
 
         tracing::debug!(output_path = ?output, "saving asset");
 
         let result = async {
-            let mut out = BufWriter::new(File::create(&part_path).await?);
+            let mut out = BufWriter::new(File::create(&temp_path).await?);
 
             let stream_reader =
                 res.bytes_stream().map_err(io::Error::other).into_async_read().compat();
             let mut stream_reader = ProgressReadAdapter::new(stream_reader, progress);
 
-            tokio::io::copy(&mut stream_reader, &mut out).await?;
+            let copied = tokio::io::copy(&mut stream_reader, &mut out).await?;
+            if let Some(expected_len) = expected_len
+                && copied != expected_len
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("expected {expected_len} bytes, got {copied} bytes"),
+                ));
+            }
             out.shutdown().await?;
             drop(out);
 
-            tokio::fs::rename(&part_path, output).await
+            persist(&mut temp_path, output)
         }
         .await;
 
         if let Err(e) = result {
-            tracing::debug!(part_path = %part_path.display(), error = ?e, "download failed, removing partial file");
-            let _ = tokio::fs::remove_file(&part_path).await;
+            tracing::debug!(temp_path = %temp_path.display(), error = ?e, "download failed, removing partial file");
             return Err(Repr::io("download asset to", Some(output), e).into());
         }
 

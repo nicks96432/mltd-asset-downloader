@@ -36,6 +36,7 @@ download = [
   "dep:futures-util",
   "dep:pin-project-lite",
   "dep:reqwest",
+  "dep:tempfile",
   "dep:tokio",
   "dep:tokio-util",
 ]
