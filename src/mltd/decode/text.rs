@@ -100,7 +100,7 @@ pub fn encrypt_text(plaintext: &[u8]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// This function if unpadding decrypted text failed.
+/// This function fails if unpadding decrypted text fails.
 ///
 /// # Example
 ///
@@ -155,9 +155,9 @@ pub fn decrypt_file(input: &Path, output: &Path) -> Result<()> {
     let plaintext = decrypt_text(&cipher)?;
 
     let io_error = |e| Repr::io("write text", Some(output), e);
-    let temp_path = temp_file_for(output, ".part").map_err(io_error)?;
+    let mut temp_path = temp_file_for(output, ".part").map_err(io_error)?;
     std::fs::write(&temp_path, plaintext).map_err(io_error)?;
-    persist(temp_path, output).map_err(io_error)?;
+    persist(&mut temp_path, output).map_err(io_error)?;
 
     Ok(())
 }

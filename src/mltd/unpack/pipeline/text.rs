@@ -3,12 +3,13 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use super::output::BundleOutputs;
 use crate::decode::{AssetKind, asset_kind};
 use crate::error::{Repr, Result};
 use crate::unity::{Bundle, Object};
 
 /// Removes the `.bytes` extension that Unity adds.
-fn strip_bytes(path: &Path) -> PathBuf {
+pub(super) fn strip_bytes(path: &Path) -> PathBuf {
     if path.extension() == Some(OsStr::new("bytes")) {
         path.with_extension("")
     } else {
@@ -16,7 +17,7 @@ fn strip_bytes(path: &Path) -> PathBuf {
     }
 }
 
-/// Writes a [`Class::TextAsset`](crate::unity::Class::TextAsset) to `output_path`,
+/// Writes a [`Class::TextAsset`](crate::unity::Class::TextAsset) to `output_path` in `outputs`,
 /// removes `.bytes` extension, and decrypts it if it's encrypted and `decrypt` is `true`.
 ///
 /// Encrypted text that is not decrypted is written as it is, and keeps the `.bytes` extension.
@@ -27,13 +28,12 @@ pub(super) fn extract(
     object: &Object,
     output_path: &Path,
     decrypt: bool,
+    outputs: BundleOutputs<'_>,
 ) -> Result<Option<PathBuf>> {
     let stripped_path = strip_bytes(output_path);
     let kind = asset_kind(&stripped_path);
 
     let data = bundle.text(object)?;
-    let mut audio_path = None;
-
     let (output_path, data) = match kind {
         Some(AssetKind::EncryptedText) if decrypt => {
             tracing::info!(output_path = %stripped_path.display(), "decrypting text");
@@ -44,20 +44,22 @@ pub(super) fn extract(
             (output_path.to_path_buf(), data)
         }
         Some(AssetKind::Audio) | None => {
-            if kind == Some(AssetKind::Audio) {
-                tracing::debug!(path = %stripped_path.display(), "found audio file to decode later");
-                audio_path = Some(stripped_path.clone());
-            }
-
             tracing::info!(output_path = %stripped_path.display(), "unpacking text");
             (stripped_path, data)
         }
     };
 
-    std::fs::write(&output_path, data)
-        .map_err(|e| Repr::io("write text", Some(&output_path), e))?;
+    let io_error = |e| Repr::io("write text", Some(&output_path), e);
+    if kind == Some(AssetKind::Audio) {
+        // the name must not change, because an `.acb` file and its `.awb` file have the same name
+        outputs.write_with_fixed_name(&output_path, &data).map_err(io_error)?;
+        tracing::debug!(path = %output_path.display(), "found audio file to decode later");
 
-    Ok(audio_path)
+        return Ok(Some(output_path));
+    }
+    outputs.write(&output_path, &data).map_err(io_error)?;
+
+    Ok(None)
 }
 
 #[cfg(feature = "decrypt-text")]

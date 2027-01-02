@@ -85,6 +85,33 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
+/// Converts an RGB565 pixel to RGBA8.
+fn rgb565(pixel: u16) -> [u8; 4] {
+    let [low, high] = pixel.to_le_bytes();
+    let (r, g, b) = (high >> 3, (high & 0b111) << 3 | low >> 5, low & 0b1_1111);
+
+    [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, 255]
+}
+
+/// Converts a half-precision float to an 8-bit color value. Values out of `0.0..=1.0` are clamped.
+fn half_to_u8(bits: u16) -> u8 {
+    let exponent = i32::from(bits >> 10 & 0x1f);
+    let mantissa = f32::from(bits & 0x3ff);
+
+    let value = match exponent {
+        // negative numbers
+        _ if bits >> 15 != 0 => 0.0,
+        0 => mantissa * 2_f32.powi(-24),
+        // NaN
+        31 if mantissa != 0.0 => 0.0,
+        _ => (1024.0 + mantissa) * 2_f32.powi(exponent - 25),
+    };
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let color = (value.min(1.0) * 255.0).round() as u8;
+    color
+}
+
 struct BlockLayout {
     width: u32,
     height: u32,
@@ -118,10 +145,14 @@ fn mip0_size(format: i32, width: u32, height: u32) -> Result<u64, String> {
         1 => (width, height, 1),
         3 => (width, height, 3),
         4 | 5 | 14 => (width, height, 4),
-        // PVRTC_RGB2 / PVRTC_RGBA2, 2 bits per pixel
-        30 | 31 => (width.max(16).div_ceil(4), height.max(8), 1),
-        // PVRTC_RGB4 / PVRTC_RGBA4, 4 bits per pixel
-        32 | 33 => (width.max(8).div_ceil(2), height.max(8), 1),
+        // RGB565
+        7 => (width, height, 2),
+        // RGBAHalf
+        17 => (width, height, 8),
+        // PVRTC_RGB2 / PVRTC_RGBA2, 2 bits per pixel (8x4 blocks, 8 bytes/block)
+        30 | 31 => (width.max(16).div_ceil(8), height.max(8).div_ceil(4), 8),
+        // PVRTC_RGB4 / PVRTC_RGBA4, 4 bits per pixel (4x4 blocks, 8 bytes/block)
+        32 | 33 => (width.max(8).div_ceil(4), height.max(8).div_ceil(4), 8),
         _ => {
             let layout = block_layout(format)
                 .ok_or_else(|| format!("unsupported texture format {format}"))?;
@@ -145,6 +176,11 @@ pub(super) fn decode_texture(
     height: u32,
     data: &[u8],
 ) -> Result<RgbaImage, String> {
+    // some formats have a minimum data size, but empty textures have no data
+    if width == 0 || height == 0 {
+        return Ok(RgbaImage::new(width, height));
+    }
+
     let size = mip0_size(format, width, height)?;
     let data = usize::try_from(size)
         .ok()
@@ -156,6 +192,10 @@ pub(super) fn decode_texture(
         3 => data.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect(),
         4 => data.to_vec(),
         5 => data.as_chunks::<4>().0.iter().flat_map(|[a, r, g, b]| [*r, *g, *b, *a]).collect(),
+        // RGB565
+        7 => data.as_chunks().0.iter().flat_map(|b| rgb565(u16::from_le_bytes(*b))).collect(),
+        // RGBAHalf
+        17 => data.as_chunks().0.iter().map(|b| half_to_u8(u16::from_le_bytes(*b))).collect(),
         14 => data.as_chunks::<4>().0.iter().flat_map(|[b, g, r, a]| [*r, *g, *b, *a]).collect(),
         _ => {
             let (cols, rows) = (width as usize, height as usize);
@@ -230,6 +270,46 @@ mod tests {
         assert_eq!(mip0_size(47, 65536, 65536), Ok(1 << 32));
         assert!(mip0_size(4, u32::MAX, u32::MAX).is_err());
         assert!(mip0_size(-1, 4, 4).is_err());
+    }
+
+    #[test]
+    fn test_decode_rgb565() {
+        let data = [0xf800_u16, 0x07e0, 0x001f, 0x8410].map(u16::to_le_bytes);
+        let image = decode_texture(7, 2, 2, data.as_flattened()).unwrap();
+        assert_eq!(
+            image.into_raw().as_chunks().0,
+            [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [132, 130, 132, 255]]
+        );
+        assert!(decode_texture(7, 2, 2, &[0; 7]).is_err());
+    }
+
+    #[test]
+    fn test_decode_rgba_half() {
+        let data = [0x3c00_u16, 0x3800, 0, 0x4000, 0xbc00, 0x7e00, 0x7c00, 1].map(u16::to_le_bytes);
+        let image = decode_texture(17, 2, 1, data.as_flattened()).unwrap();
+        assert_eq!(image.into_raw(), [255, 128, 0, 255, 0, 0, 255, 0]);
+    }
+
+    #[test]
+    fn test_decode_empty_texture() {
+        for format in [1, 4, 7, 17, 30, 31, 32, 33, 34, 47, 48] {
+            for (width, height) in [(0, 0), (0, 4), (4, 0)] {
+                let image = decode_texture(format, width, height, &[]).unwrap();
+                assert_eq!(image.dimensions(), (width, height), "format {format}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_decode_pvrtc_non_aligned() {
+        for (format, width, height, expected_size) in
+            [(30, 25, 8, 64), (31, 16, 13, 64), (32, 13, 13, 128), (33, 13, 13, 128)]
+        {
+            assert_eq!(mip0_size(format, width, height).unwrap(), expected_size);
+            let data = vec![0_u8; usize::try_from(expected_size).unwrap()];
+            let image = decode_texture(format, width, height, &data).unwrap();
+            assert_eq!(image.dimensions(), (width, height));
+        }
     }
 
     #[test]

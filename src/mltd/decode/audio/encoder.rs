@@ -48,6 +48,11 @@ impl From<AudioDecodeError> for Error {
 /// HCA key used to decrypt MLTD audio asset.
 pub const MLTD_HCA_KEY: u64 = 765_765_765_765_765;
 
+/// Maximum length of the output filename in bytes, without the suffix and the extension.
+///
+/// Most filesystems accept 255 bytes or characters in a filename.
+const MAX_OUTPUT_NAME_LEN: usize = 200;
+
 /// Minimum bit rate of the `FFmpeg` AAC encoder in bits per second.
 const MIN_AAC_BIT_RATE: i64 = 8000;
 
@@ -160,10 +165,25 @@ pub struct EncoderOutputOptions<'a> {
 }
 
 /// Output filename of a subsong without the suffix and the extension.
+///
+/// vgmstream joins the names with `; ` if a subsong has more than one. The last names are removed if
+/// the result is too long for a filename.
 pub(super) fn output_name(prefix: &str, stream_name: &str, subsong_index: usize) -> String {
     match sanitize_file_name(stream_name) {
-        name if name.is_empty() => format!("{prefix}_{subsong_index}"),
-        name => name,
+        name if name.is_empty() => {
+            let suffix = format!("_{subsong_index}");
+            let prefix = &prefix
+                [..prefix.floor_char_boundary(MAX_OUTPUT_NAME_LEN.saturating_sub(suffix.len()))];
+            format!("{prefix}{suffix}")
+        }
+        name if name.len() <= MAX_OUTPUT_NAME_LEN => name,
+        name => {
+            let name = &name[..name.floor_char_boundary(MAX_OUTPUT_NAME_LEN)];
+            match name.rsplit_once("; ") {
+                Some((names, _)) if !names.trim().is_empty() => names.to_owned(),
+                _ => name.to_owned(),
+            }
+        }
     }
 }
 
@@ -640,8 +660,8 @@ impl<'a> Encoder<'a> {
         let Self { output, output_path, destination, .. } = self;
         // close the file before renaming it
         drop(output);
-        if let Destination::File(temp_path) = destination {
-            persist(temp_path, &output_path)
+        if let Destination::File(mut temp_path) = destination {
+            persist(&mut temp_path, &output_path)
                 .map_err(|e| Repr::io("write audio", Some(&output_path), e))?;
         }
 
@@ -760,6 +780,10 @@ fn to_ffmpeg_channel_layout(
     layout: vgmstream::ChannelMapping,
     channels: i32,
 ) -> Result<ffmpeg_next::ChannelLayout> {
+    if !layout.is_empty() && i32::try_from(layout.bits().count_ones()) != Ok(channels) {
+        return Err(AudioDecodeError::UnsupportedChannelLayout(layout).into());
+    }
+
     match layout {
         layout if layout.is_empty() && channels > 0 => {
             Ok(ffmpeg_next::ChannelLayout::default(channels))
@@ -1025,6 +1049,24 @@ mod tests {
         assert!(open(usize::try_from(MIN_AAC_BIT_RATE).ok(), None).is_ok());
         assert!(open(None, Some("+faststart")).is_err());
         assert!(open(None, Some("+frag_keyframe+empty_moov")).is_ok());
+    }
+
+    #[test]
+    fn test_output_name() {
+        assert_eq!(output_name("test", "", 2), "test_2");
+        assert_eq!(output_name("test", "a; b", 2), "a; b");
+
+        let names = |count| vec!["0123456789"; count].join("; ");
+        assert_eq!(output_name("test", &names(30), 1), names(16));
+        // 3 bytes for each character
+        assert_eq!(output_name("test", &"あ".repeat(80), 1), "あ".repeat(66));
+        // the first name is empty
+        let name = format!("; {}", "a".repeat(300));
+        assert_eq!(output_name("test", &name, 1), name[..200]);
+        // long prefix with empty stream name
+        let fallback = output_name(&"p".repeat(250), "", 12);
+        assert_eq!(fallback.len(), MAX_OUTPUT_NAME_LEN);
+        assert!(fallback.ends_with("_12"));
     }
 
     #[test]

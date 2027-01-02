@@ -40,15 +40,20 @@ pub async fn fetch_manifest(
     let manifest_info = AssetInfo::manifest(platform, version).await?;
 
     let asset = Asset::download(manifest_info.clone(), None).await?;
+    let raw = save_path.is_some().then(|| asset.data.clone());
+    let manifest: Manifest = asset.try_into()?;
 
-    if let Some(path) = save_path {
+    if let (Some(path), Some(raw)) = (save_path, raw) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("cannot create directory {}", parent.display()))?;
+        }
         tracing::debug!(path = %path.display(), "saving manifest");
-        tokio::fs::write(path, &asset.data)
+        tokio::fs::write(path, &raw)
             .await
             .with_context(|| format!("cannot save manifest to {}", path.display()))?;
     }
-
-    let manifest: Manifest = asset.try_into()?;
 
     tracing::info!(?manifest_info.version,
         "downloaded manifest, total asset size {}",

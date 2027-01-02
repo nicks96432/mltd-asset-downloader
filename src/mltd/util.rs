@@ -106,7 +106,7 @@ impl<R: AsyncRead> AsyncRead for ProgressReadAdapter<'_, R> {
 /// # Errors
 ///
 /// Returns [`crate::Error`] with [`crate::ErrorKind::UnsafePath`] if `path` is absolute or
-/// contains `..`.
+/// contains `..`, or if it contains `:` on Windows.
 ///
 /// # Example
 ///
@@ -124,7 +124,11 @@ pub fn safe_join(base: &Path, path: &str) -> crate::error::Result<PathBuf> {
     let mut joined = base.to_path_buf();
     for component in Path::new(path).components() {
         match component {
-            Component::Normal(part) => joined.push(part),
+            Component::Normal(part)
+                if !(cfg!(windows) && part.as_encoded_bytes().contains(&b':')) =>
+            {
+                joined.push(part);
+            }
             Component::CurDir => (),
             _ => return Err(Repr::UnsafePath(path.to_owned()).into()),
         }
@@ -141,29 +145,46 @@ pub(crate) fn sanitize_file_name(name: &str) -> String {
 /// Creates an empty temporary file in the directory of `path` with a `suffix`.
 ///
 /// The temporary file is removed when it is dropped.
-#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
+#[cfg(any(
+    feature = "decode-audio",
+    feature = "decrypt-text",
+    feature = "download",
+    feature = "unpack",
+))]
 pub(crate) fn temp_file_for(path: &Path, suffix: &str) -> std::io::Result<tempfile::TempPath> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
 
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".tmp-").suffix(suffix);
-    // only the owner can read a temporary file by default, but this one becomes the output
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    // this file becomes the output, so it is created with the usual permissions and attributes
+    // instead of the ones for temporary files
+    let file = tempfile::Builder::new()
+        .prefix(".tmp-")
+        .suffix(suffix)
+        .make_in(dir, |path| std::fs::File::create_new(path))?;
 
-    Ok(builder.tempfile_in(dir)?.into_temp_path())
+    Ok(file.into_temp_path())
 }
 
 /// Moves the temporary file to `path`, and replaces the existing file.
-#[cfg(any(feature = "decode-audio", feature = "decrypt-text"))]
-pub(crate) fn persist(temp_path: tempfile::TempPath, path: &Path) -> std::io::Result<()> {
+///
+/// The temporary file stays if this fails, so the caller can try another path.
+#[cfg(any(
+    feature = "decode-audio",
+    feature = "decrypt-text",
+    feature = "download",
+    feature = "unpack",
+))]
+pub(crate) fn persist(temp_path: &mut tempfile::TempPath, path: &Path) -> std::io::Result<()> {
     use std::sync::{Mutex, PoisonError};
 
     // Windows denies access if two threads replace the same file at the same time
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
-    temp_path.persist(path).map_err(|e| e.error)
+    // `TempPath::persist` fails on Windows if the path has 260 characters or more
+    std::fs::rename(&*temp_path, path)?;
+    temp_path.disable_cleanup(true);
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -198,6 +219,28 @@ mod tests {
         assert!(safe_join(base, "../x").is_err());
         assert!(safe_join(base, "a/../../x").is_err());
         assert!(safe_join(base, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_safe_join_drive() {
+        for path in ["C:/a", "x/C:/a", "x/D:a", "./C:/a", "x/a:b", "x/file:stream"] {
+            assert!(safe_join(Path::new("out"), path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    #[cfg(any(feature = "decode-audio", feature = "decrypt-text", feature = "unpack"))]
+    fn test_persist_long_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a".repeat(250));
+        for data in ["old", "new"] {
+            let mut temp_path = temp_file_for(&path, ".part").unwrap();
+            std::fs::write(&temp_path, data).unwrap();
+            persist(&mut temp_path, &path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -27,8 +27,10 @@ jobs:
             windows-latest,
             windows-11-arm,
             macos-latest,
-            ubuntu-latest,
-            ubuntu-26.04-arm
+            macos-26-intel,
+            # the binaries need the glibc version of the runner or newer
+            ubuntu-24.04,
+            ubuntu-24.04-arm
           ]
 
     steps:

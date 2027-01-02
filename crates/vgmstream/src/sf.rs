@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::borrow::Cow;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
@@ -30,7 +32,11 @@ impl StreamFile {
     where
         P: AsRef<Path>,
     {
-        let Ok(path) = CString::new(path.as_ref().to_string_lossy().as_ref()) else {
+        let path = path.as_ref().to_string_lossy();
+        #[cfg(windows)]
+        let path = with_long_path_prefix(path);
+
+        let Ok(path) = CString::new(path.as_ref()) else {
             return Err(Error::NulByte("path"));
         };
         let inner = unsafe { vgmstream_sys::libstreamfile_open_from_stdio(path.as_ptr()) };
@@ -75,12 +81,44 @@ impl StreamFile {
     pub fn buffered(mut self) -> Result<Self, Error> {
         let inner = unsafe { vgmstream_sys::libstreamfile_open_buffered(self.inner.as_ptr()) };
         if inner.is_null() {
+            // upstream `api_libsf_cache.c` closes `ext_libsf` on buffer `calloc` failure (though
+            // not on earlier `calloc` failures), so leak on those OOM paths rather than risk a
+            // double-free here
+            std::mem::forget(self);
             return Err(Error::VgmStream("libstreamfile_open_buffered".to_string()));
         }
 
         self.inner = unsafe { NonNull::new_unchecked(inner) };
 
         Ok(self)
+    }
+}
+
+/// Makes a path of 260 characters or more absolute and adds the `\\?\` prefix to it, because the C
+/// runtime on Windows cannot open it without the prefix.
+#[cfg(windows)]
+fn with_long_path_prefix(path: Cow<'_, str>) -> Cow<'_, str> {
+    use std::path::{Component, Prefix};
+
+    /// Maximum length of a path without the prefix in UTF-16 code units, with the NUL.
+    const MAX_PATH: usize = 260;
+
+    let Ok(absolute) = std::path::absolute(path.as_ref()) else {
+        return path;
+    };
+    let absolute_str = absolute.to_string_lossy();
+    if absolute_str.encode_utf16().count() < MAX_PATH {
+        return path;
+    }
+
+    match absolute.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => format!(r"\\?\{absolute_str}").into(),
+            Prefix::UNC(..) => format!(r"\\?\UNC\{}", &absolute_str[2..]).into(),
+            // the path has a prefix
+            _ => path,
+        },
+        _ => path,
     }
 }
 
@@ -132,6 +170,9 @@ impl MemoryFile {
         };
 
         let count = length.min(src.len());
+        if dst.is_null() || count == 0 {
+            return 0;
+        }
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, count) };
 
         c_int::try_from(count).unwrap_or(0)
@@ -203,6 +244,35 @@ mod tests {
         }
 
         sf.buffered().unwrap();
+    }
+
+    #[test]
+    fn test_streamfile_open_long_path() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "\u{4e0b}\u{8f09}"] {
+            let dir = dir.path().join(name).join("b".repeat(200));
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let path = dir.join(format!("{}.acb", "c".repeat(100)));
+            std::fs::write(&path, [0; 16]).unwrap();
+            let sf = StreamFile::open(&path).unwrap();
+            let libsf = unsafe { sf.inner.as_ref() };
+            assert_eq!(unsafe { libsf.get_size.unwrap()(libsf.user_data) }, 16);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_with_long_path_prefix() {
+        let name = "a".repeat(260);
+        for (path, expected) in [
+            (r"C:\b\a.acb".to_owned(), r"C:\b\a.acb".to_owned()),
+            (format!("C:/b/c/d/{name}"), format!(r"\\?\C:\b\c\d\{name}")),
+            (format!(r"\\b\c\d\{name}"), format!(r"\\?\UNC\b\c\d\{name}")),
+            (format!(r"\\?\C:\b\{name}"), format!(r"\\?\C:\b\{name}")),
+        ] {
+            assert_eq!(with_long_path_prefix(path.into()), expected);
+        }
     }
 
     #[test]

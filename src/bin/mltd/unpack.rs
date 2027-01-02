@@ -45,6 +45,9 @@ pub struct UnpackerArgs {
     pub input_paths: Vec<String>,
 
     /// The output directory
+    ///
+    /// If different images or texts have the same path, the name of the bundle is added to their
+    /// file names
     #[arg(short, long, value_name = "DIR", display_order = 1)]
     #[arg(default_value_os_t = PathBuf::from("output"))]
     pub output: PathBuf,

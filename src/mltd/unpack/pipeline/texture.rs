@@ -1,15 +1,15 @@
 //! Unpacks `Texture2D` and `Sprite`.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Cursor;
 use std::path::Path;
 
 use image::{DynamicImage, GenericImageView, ImageFormat};
 use rayon::iter::{ParallelBridge, ParallelIterator};
 
+use super::output::BundleOutputs;
 use crate::error::{Repr, Result};
-use crate::unity::{Bundle, Class, Object, Rect};
+use crate::unity::{Bundle, Class, Object, Rect, Sprite};
 use crate::unpack::puzzle::{ex4c_name, solve_puzzle, stack_strips};
 use crate::util::sanitize_file_name;
 
@@ -36,8 +36,10 @@ pub(super) fn strip_groups(bundle: &impl Bundle) -> StripGroups<'_> {
         .collect()
 }
 
-/// Writes the images of a [`Class::Texture2D`] to `output_dir`, which are named after the
-/// texture and numbered.
+/// Writes the images of a [`Class::Texture2D`] to `output_dir` in `outputs`, which are named after
+/// the texture and numbered.
+///
+/// `sprites` are the sprites of the bundle, which can belong to other textures.
 ///
 /// If the texture is a strip of an four-panel comic in `strips`, the whole image is written
 /// named after the image.
@@ -47,12 +49,14 @@ pub(super) fn extract(
     output_dir: &Path,
     format: ImageFormat,
     strips: &StripGroups<'_>,
+    sprites: &[(&Object, Sprite)],
+    outputs: BundleOutputs<'_>,
 ) -> Result<()> {
     let strip_group = ex4c_name(&texture.name).and_then(|(name, _)| strips.get_key_value(name));
     match strip_group {
         // writes the whole image once for the first texture only
         Some((name, group)) if group[0] == texture => {
-            return extract_strips(bundle, name, group, output_dir, format);
+            return extract_strips(bundle, name, group, output_dir, format, outputs);
         }
         Some((name, group)) if group.contains(&texture) => {
             tracing::trace!(
@@ -65,8 +69,6 @@ pub(super) fn extract(
         _ => (),
     }
 
-    // Texture2D requires all relavent Sprites to be extracted
-    let sprites = bundle.objects().iter().filter(|o| o.class == Class::Sprite);
     let images = solve(bundle, texture, sprites)?;
 
     // rayon workers do not inherit the span of the caller
@@ -75,19 +77,28 @@ pub(super) fn extract(
     let name = sanitize_file_name(&texture.name);
     images.into_iter().enumerate().par_bridge().try_for_each(|(i, image)| -> Result<()> {
         let _entered = span.enter();
+        // for example, the texture of a dynamic font is empty until the game uses the font
+        if image.width() == 0 || image.height() == 0 {
+            tracing::info!(name = texture.name, "texture is empty, skipping");
+            return Ok(());
+        }
         let path = output_dir.join(format!("{}_{}.{}", name, i, format.extensions_str()[0]));
 
-        write_image(&image, &path, format)
+        write_image(&image, &path, format, outputs)
     })
 }
 
-fn write_image(image: &DynamicImage, path: &Path, format: ImageFormat) -> Result<()> {
+fn write_image(
+    image: &DynamicImage,
+    path: &Path,
+    format: ImageFormat,
+    outputs: BundleOutputs<'_>,
+) -> Result<()> {
     tracing::info!(output_path = %path.display(), "writing image");
 
-    let io_error = |e| Repr::io("write image", Some(path), e);
-    let mut file = BufWriter::new(File::create(path).map_err(io_error)?);
-    image.write_to(&mut file, format).map_err(Repr::Image)?;
-    file.flush().map_err(io_error)?;
+    let mut data = Cursor::new(Vec::new());
+    image.write_to(&mut data, format).map_err(Repr::Image)?;
+    outputs.write(path, data.get_ref()).map_err(|e| Repr::io("write image", Some(path), e))?;
 
     Ok(())
 }
@@ -99,6 +110,7 @@ fn extract_strips(
     strips: &[&Object],
     output_dir: &Path,
     format: ImageFormat,
+    outputs: BundleOutputs<'_>,
 ) -> Result<()> {
     tracing::debug!(image = name, strips = strips.len(), "stacking strips of a four-panel comic");
     let images = strips.iter().map(|strip| bundle.texture(strip)).collect::<Result<Vec<_>>>()?;
@@ -109,20 +121,19 @@ fn extract_strips(
 
     let path = output_dir.join(format!("{name}.{}", format.extensions_str()[0]));
 
-    write_image(&stack_strips(&images), &path, format)
+    write_image(&stack_strips(&images), &path, format, outputs)
 }
 
 /// Gets the images of a texture, with the puzzle solved if it is one.
-fn solve<'a>(
+fn solve(
     bundle: &impl Bundle,
     texture: &Object,
-    sprites: impl Iterator<Item = &'a Object>,
+    sprites: &[(&Object, Sprite)],
 ) -> Result<Vec<DynamicImage>> {
     let image = bundle.texture(texture)?;
 
     let mut rects = Vec::new();
-    for object in sprites {
-        let sprite = bundle.sprite(object)?;
+    for (object, sprite) in sprites {
         if sprite.texture_id != texture.path_id {
             continue;
         }

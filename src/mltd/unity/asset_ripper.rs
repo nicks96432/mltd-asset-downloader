@@ -20,10 +20,18 @@ use super::{Bundle, Class, Error as UnityError, Extractor, Object, Rect, Sprite}
 use crate::ErrorKind;
 use crate::error::{Repr, Result};
 use crate::net::Error;
-use crate::util::HashMap;
+use crate::util::{HashMap, safe_join};
 
 /// How long to wait for a spawned Asset Ripper to start listening.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn http_client() -> Client {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .expect("http client should be valid")
+}
 
 /// Asset Ripper client.
 #[deprecated(
@@ -48,7 +56,7 @@ impl AssetRipper {
 
     fn full_url(&self, rel_url: &str) -> Url {
         let url = format!("{}/{}", self.base_url, rel_url);
-        Url::parse(&url).expect("url suould be valid")
+        Url::parse(&url).expect("url should be valid")
     }
 
     /// Sends a GET request with the given path parameter to Asset Ripper.
@@ -59,10 +67,11 @@ impl AssetRipper {
 
         tracing::trace!(?req, "sending request");
 
-        let response = match self.client.execute(req) {
-            Ok(r) => Ok(r),
-            Err(e) => Err(Error::request(url.clone(), Some(e))),
-        }?;
+        let response =
+            self.client.execute(req).map_err(|e| Error::request(url.clone(), Some(e)))?;
+        if !response.status().is_success() {
+            return Err(Error::status(url.clone(), response.status().as_u16()));
+        }
 
         Ok(response)
     }
@@ -144,7 +153,7 @@ impl AssetRipper {
 
         Ok(Self {
             base_url: format!("http://localhost:{port}"),
-            client: Client::new(),
+            client: http_client(),
             process: Some(process),
         })
     }
@@ -215,13 +224,27 @@ impl AssetRipper {
     pub fn connect(host: &str, port: u16) -> Result<Self> {
         tracing::debug!(host, port, "connecting to AssetRipper");
 
-        let client = Client::new();
-        let this = Self { base_url: format!("http://{host}:{port}"), client, process: None };
+        let base_url = format!("http://{host}:{port}");
+        Url::parse(&base_url).map_err(|e| {
+            Repr::io(
+                "connect to AssetRipper",
+                None,
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, e),
+            )
+        })?;
+
+        let client = http_client();
+        let this = Self { base_url, client, process: None };
 
         let url = this.full_url("");
-        let req = this.client.head(url.clone());
-
-        let _ = req.send().map_err(|e| Error::request(url, Some(e)))?;
+        let res = this
+            .client
+            .get(url.clone())
+            .send()
+            .map_err(|e| Error::request(url.clone(), Some(e)))?;
+        if !res.status().is_success() {
+            return Err(Error::status(url, res.status().as_u16()).into());
+        }
 
         Ok(this)
     }
@@ -345,9 +368,15 @@ impl AssetRipper {
         let url = self.full_url("Export/PrimaryContent");
         tracing::debug!(path = %path.as_ref().display(), "exporting primary content");
 
-        match self.client.post(url.clone()).form(&[("path", path.as_ref())]).send() {
-            Ok(res) => tracing::debug!(status = %res.status(), "exported primary content"),
-            Err(e) => return Err(Error::request(url, Some(e)).into()),
+        let res = self
+            .client
+            .post(url.clone())
+            .form(&[("path", path.as_ref())])
+            .send()
+            .map_err(|e| Error::request(url.clone(), Some(e)))?;
+        tracing::debug!(status = %res.status(), "exported primary content");
+        if !res.status().is_success() {
+            return Err(Error::status(url, res.status().as_u16()).into());
         }
 
         Ok(())
@@ -375,8 +404,14 @@ impl AssetRipper {
     pub fn set(&self, form: &HashMap<String, String>) -> Result<()> {
         let url = self.full_url("Settings/update");
 
-        if let Err(e) = self.client.post(url.clone()).form(form).send() {
-            return Err(Error::request(url, Some(e)).into());
+        let res = self
+            .client
+            .post(url.clone())
+            .form(form)
+            .send()
+            .map_err(|e| Error::request(url.clone(), Some(e)))?;
+        if !res.status().is_success() {
+            return Err(Error::status(url, res.status().as_u16()).into());
         }
 
         Ok(())
@@ -421,8 +456,9 @@ impl Extractor for AssetRipper {
         tracing::debug!(path, "loading file in AssetRipper");
         tracing::trace!(?req, body = ?req.body(), "sending load file request");
 
-        if let Err(e) = self.client.execute(req) {
-            return Err(Error::request(url, Some(e)).into());
+        let res = self.client.execute(req).map_err(|e| Error::request(url.clone(), Some(e)))?;
+        if !res.status().is_success() {
+            return Err(Error::status(url, res.status().as_u16()).into());
         }
 
         // the file stays loaded in AssetRipper until the bundle is dropped, even if listing fails
@@ -531,7 +567,7 @@ impl AssetRipperBundle<'_> {
             .export_paths
             .get(&(object.collection, object.path_id))
             .ok_or(UnityError::NoOriginalPath)?;
-        let path = self.export_dir()?.join(export_path);
+        let path = safe_join(self.export_dir()?, export_path)?;
         tracing::trace!(path = %path.display(), "reading exported file");
 
         std::fs::read(&path).map_err(|e| Repr::io("read exported file", Some(&path), e).into())
@@ -616,7 +652,7 @@ impl Drop for AssetRipperBundle<'_> {
         let url = self.ripper.full_url("Reset");
 
         tracing::debug!("resetting AssetRipper");
-        if let Err(e) = self.ripper.client.post(url).send() {
+        if let Err(e) = self.ripper.client.post(url).timeout(Duration::from_secs(5)).send() {
             tracing::warn!(error = ?e, "failed to reset AssetRipper");
         }
     }
@@ -702,6 +738,7 @@ mod tests {
         init_test_logger();
 
         let Some(mut asset_ripper) = start(56789) else { return };
+        let _connected = AssetRipper::connect("localhost", 56789).unwrap();
         let cases = test_cases();
 
         // a bundle is unloaded when dropped, so the next file can be loaded

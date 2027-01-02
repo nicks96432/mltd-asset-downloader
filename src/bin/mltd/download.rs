@@ -126,6 +126,14 @@ fn is_up_to_date(output_dir: &Path, name: &str, size: u64) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
 }
 
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn download_task<P>(
     asset_info: AssetInfo,
     output_path: P,
@@ -134,7 +142,12 @@ async fn download_task<P>(
 where
     P: AsRef<Path>,
 {
-    let file_name = String::from(output_path.as_ref().file_name().unwrap().to_str().unwrap());
+    let file_name = output_path
+        .as_ref()
+        .file_name()
+        .unwrap_or(output_path.as_ref().as_os_str())
+        .to_string_lossy()
+        .into_owned();
     let progress_bar =
         multi_progress.insert_from_back(1, create_progress_bar().with_message(file_name));
 
@@ -218,13 +231,12 @@ pub async fn download_assets(args: &DownloaderArgs) -> Result<()> {
             async move {
                 let result = match safe_join(&args.output_dir, name) {
                     Ok(output_path) => {
-                        match tokio::task::spawn(download_task(
+                        let mut handle = AbortOnDrop(tokio::task::spawn(download_task(
                             asset_info,
                             output_path,
                             multi_progress,
-                        ))
-                        .await
-                        {
+                        )));
+                        match (&mut handle.0).await {
                             Ok(r) => r.map_err(anyhow::Error::from),
                             Err(e) => Err(anyhow::Error::from(e)),
                         }

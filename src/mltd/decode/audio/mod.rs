@@ -5,6 +5,7 @@ pub mod encoder;
 #[cfg(test)]
 mod fixtures;
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -207,13 +208,29 @@ fn embedded_output_names(path: &Path, prefix: &str) -> Vec<String> {
 fn output_suffixes(names: &[String], embedded_names: &[String]) -> Vec<String> {
     let mut suffixes = index_suffixes(names);
 
-    let with_suffixes = |names: &[String], suffixes: &[String]| -> Vec<String> {
-        std::iter::zip(names, suffixes).map(|(n, s)| format!("{n}{s}").to_lowercase()).collect()
-    };
-    let embedded = with_suffixes(embedded_names, &index_suffixes(embedded_names));
-    for (name, suffix) in std::iter::zip(with_suffixes(names, &suffixes), &mut suffixes) {
-        if embedded.contains(&name) {
-            suffix.push_str("_awb");
+    let full_key = |name: &str, suffix: &str| format!("{name}{suffix}").to_lowercase();
+    let embedded: HashSet<String> = std::iter::zip(embedded_names, index_suffixes(embedded_names))
+        .map(|(n, s)| full_key(n, &s))
+        .collect();
+    let mut taken: HashSet<String> =
+        std::iter::zip(names, &suffixes).map(|(n, s)| full_key(n, s)).collect();
+
+    for (name, suffix) in std::iter::zip(names, &mut suffixes) {
+        let key = full_key(name, suffix);
+        if embedded.contains(&key) {
+            taken.remove(&key);
+            let mut n = 1;
+            let candidate = loop {
+                let cand =
+                    if n == 1 { format!("{suffix}_awb") } else { format!("{suffix}_awb_{n}") };
+                let cand_key = full_key(name, &cand);
+                if !taken.contains(&cand_key) && !embedded.contains(&cand_key) {
+                    taken.insert(cand_key);
+                    break cand;
+                }
+                n += 1;
+            };
+            *suffix = candidate;
         }
     }
 
@@ -224,21 +241,35 @@ fn output_suffixes(names: &[String], embedded_names: &[String]) -> Vec<String> {
     suffixes
 }
 
-/// Returns the subsong index as the suffix for each name that appears more than once.
+/// Returns the subsong index as the suffix for each name that appears more than once, avoiding
+/// collisions with other names in the same file.
 fn index_suffixes(names: &[String]) -> Vec<String> {
     let mut counts = HashMap::<String, usize>::new();
     for name in names {
         *counts.entry(name.to_lowercase()).or_default() += 1;
     }
 
+    let mut taken: HashSet<String> =
+        counts.iter().filter(|(_, count)| **count == 1).map(|(name, _)| name.clone()).collect();
+
     names
         .iter()
         .zip(1..)
-        .map(
-            |(name, i)| {
-                if counts[&name.to_lowercase()] > 1 { format!("_{i}") } else { String::new() }
-            },
-        )
+        .map(|(name, i)| {
+            if counts[&name.to_lowercase()] <= 1 {
+                return String::new();
+            }
+
+            let mut n = 1;
+            loop {
+                let suffix = if n == 1 { format!("_{i}") } else { format!("_{i}_{n}") };
+                let key = format!("{name}{suffix}").to_lowercase();
+                if taken.insert(key) {
+                    return suffix;
+                }
+                n += 1;
+            }
+        })
         .collect()
 }
 
@@ -268,6 +299,20 @@ mod tests {
             decode(path, &dir.output, &AudioOptions::default()).unwrap();
         }
         assert_eq!(dir.output_names(), ["test_1.wav", "test_1_awb.wav", "test_2.wav"]);
+    }
+
+    #[test]
+    fn test_decode_long_path() {
+        let dir = TestDir::new(&format!("{0}/{0}/test.acb", "a".repeat(150)));
+        std::fs::create_dir_all(dir.input.parent().unwrap()).unwrap();
+        let awb_path = dir.input.with_extension("awb");
+        std::fs::write(&dir.input, acb(&awb(&[tone(220)]))).unwrap();
+        std::fs::write(&awb_path, awb(&[tone(330)])).unwrap();
+
+        for path in [&dir.input, &awb_path] {
+            decode(path, &dir.output, &AudioOptions::default()).unwrap();
+        }
+        assert_eq!(dir.output_names(), ["test_1.wav", "test_1_awb.wav"]);
     }
 
     #[test]
@@ -338,5 +383,7 @@ mod tests {
         assert_eq!(suffixes(&["bgm", "se"], &["Bgm"]), ["_awb", ""]);
         assert_eq!(suffixes(&["bgm", "bgm"], &["bgm", "bgm"]), ["_1_awb", "_2_awb"]);
         assert_eq!(suffixes(&["bgm"], &["bgm", "bgm"]), [""]);
+        assert_eq!(suffixes(&["bgm", "bgm", "bgm_1"], &[]), ["_1_2", "_2", ""]);
+        assert_eq!(suffixes(&["bgm", "bgm_awb"], &["bgm"]), ["_awb_2", ""]);
     }
 }
