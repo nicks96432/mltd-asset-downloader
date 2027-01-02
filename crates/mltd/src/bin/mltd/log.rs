@@ -14,6 +14,8 @@ use tracing_subscriber::fmt::format::{DefaultVisitor, Writer};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+use crate::util::escape_control;
+
 /// Starts to write the logs of this workspace to the standard error.
 ///
 /// Time and target are only shown from the debug level, and source locations at the trace level.
@@ -99,16 +101,7 @@ fn error_chain(error: &(dyn Error + 'static)) -> String {
     }
 
     // names in the assets can be a part of the messages, so they may have any character
-    let mut line = String::with_capacity(chain.len());
-    for c in chain.chars() {
-        if c.is_control() {
-            line.extend(c.escape_default());
-        } else {
-            line.push(c);
-        }
-    }
-
-    line
+    escape_control(&chain).into_owned()
 }
 
 #[cfg(test)]

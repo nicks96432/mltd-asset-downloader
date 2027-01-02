@@ -6,7 +6,8 @@ use std::path::Path;
 use image::{DynamicImage, ImageFormat};
 use mltd_unity::compose::{StripGroups, solve_texture, stack_textures};
 use mltd_unity::puzzle::ex4c_name;
-use mltd_unity::{Bundle, Object, Sprite, sanitize_file_name};
+use mltd_unity::{Bundle, Object, Sprite};
+use mltd_util::sanitize_file_name;
 use rayon::iter::{ParallelBridge, ParallelIterator};
 
 use super::output::BundleOutputs;
@@ -90,6 +91,7 @@ fn extract_strips(
 ) -> Result<()> {
     tracing::debug!(image = name, strips = strips.len(), "stacking strips of a four-panel comic");
     let image = stack_textures(bundle, strips)?;
+    let name = sanitize_file_name(name);
     let path = output_dir.join(format!("{name}.{}", format.extensions_str()[0]));
 
     write_image(&image, &path, format, outputs)

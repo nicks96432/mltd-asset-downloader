@@ -1,10 +1,11 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use clap::Args;
 use mltd::decode::audio::{AudioOptions, decode as decode_audio};
+use mltd::decode::strip_bytes;
 use tempfile::TempDir;
 
 use super::{decode_all, output_dir_for};
@@ -93,11 +94,11 @@ fn copy_with_extension(
 ///
 /// vgmstream does not open a file if its extension is not correct for the format.
 fn decode(input: &Path, output_dir: &Path, options: &AudioOptions) -> Result<()> {
-    let has_bytes = input.extension() == Some(OsStr::new("bytes"));
+    let path = strip_bytes(input);
     let extension = detect_extension(input)
         .with_context(|| format!("cannot read audio `{}`", input.display()))?;
 
-    if !has_bytes {
+    if path == input {
         let Err(e) = decode_audio(input, output_dir, options) else {
             return Ok(());
         };
@@ -111,7 +112,6 @@ fn decode(input: &Path, output_dir: &Path, options: &AudioOptions) -> Result<()>
         tracing::debug!(input = %input.display(), error = ?e, extension, "trying the extension for the content");
     }
 
-    let path = if has_bytes { input.with_extension("") } else { input.to_owned() };
     let (_dir, copied) = copy_with_extension(input, &path, extension)?;
     decode_audio(&copied, output_dir, options)?;
 

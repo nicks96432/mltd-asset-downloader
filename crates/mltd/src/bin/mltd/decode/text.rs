@@ -1,8 +1,8 @@
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 use clap::Args;
+use mltd::decode::strip_bytes;
 use mltd::decode::text::decrypt_file;
 
 use super::{decode_all, output_dir_for};
@@ -39,11 +39,7 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 /// which is refused unless the output directory is different from the input's, because the encrypted
 /// and decrypted files cannot be told apart.
 pub(super) fn decrypt(input: &Path, output_dir: Option<&Path>) -> Result<()> {
-    let text = if input.extension() == Some(OsStr::new("bytes")) {
-        input.with_extension("")
-    } else {
-        input.to_owned()
-    };
+    let text = strip_bytes(input);
     let name = text.file_name().ok_or_else(|| anyhow!("`{}` has no file name", input.display()))?;
     let output = output_dir_for(input, output_dir)?.join(name);
 

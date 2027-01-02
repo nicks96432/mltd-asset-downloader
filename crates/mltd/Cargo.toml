@@ -12,6 +12,7 @@ build = "build.rs"
 
 [features]
 default = ["cli"]
+# the command line tool, which needs all the other features
 cli = [
   "dep:anyhow",
   "dep:clap",
@@ -20,9 +21,16 @@ cli = [
   "dep:glob",
   "dep:human_bytes",
   "dep:indicatif",
+  "dep:tempfile",
   "dep:tokio",
   "dep:tracing-subscriber",
+  "download",
+  "ffmpeg",
 ]
+# downloads manifests and assets
+download = ["mltd-assets/download"]
+# decodes the audio assets in the pipeline with FFmpeg
+ffmpeg = ["mltd-decode/ffmpeg"]
 
 [[bin]]
 name = "mltd"
@@ -42,11 +50,12 @@ glob = { workspace = true, optional = true }
 human_bytes = { workspace = true, optional = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 indicatif = { workspace = true, optional = true }
-mltd-assets = { workspace = true, features = ["download"] }
-mltd-decode = { workspace = true, features = ["audio", "ffmpeg", "text"] }
+mltd-assets.workspace = true
+mltd-decode = { workspace = true, features = ["text"] }
 mltd-unity.workspace = true
+mltd-util = { workspace = true, features = ["fs"] }
 rayon.workspace = true
-tempfile.workspace = true
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
 tracing.workspace = true
@@ -56,6 +65,7 @@ tracing-subscriber = { workspace = true, optional = true }
 assert_cmd.workspace = true
 assert_fs.workspace = true
 predicates.workspace = true
+tempfile.workspace = true
 tracing-subscriber.workspace = true
 
 [build-dependencies]

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt::{Display, Formatter};
 use std::num::NonZeroUsize;
@@ -93,6 +94,27 @@ impl Display for ManifestSource {
             Self::Path(path) => write!(f, "{}", path.display()),
         }
     }
+}
+
+/// Escapes the control characters of `text`, so that it stays in one line and cannot control the
+/// terminal.
+///
+/// Backslashes are not escaped, because Windows paths have them.
+pub fn escape_control(text: &str) -> Cow<'_, str> {
+    if !text.contains(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+
+    let mut escaped = String::with_capacity(text.len() + 1);
+    for c in text.chars() {
+        if c.is_control() {
+            escaped.extend(c.escape_default());
+        } else {
+            escaped.push(c);
+        }
+    }
+
+    Cow::Owned(escaped)
 }
 
 /// Reports the progress of a transfer to a [`ProgressBar`].

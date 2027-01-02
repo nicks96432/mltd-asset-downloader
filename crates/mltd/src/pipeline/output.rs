@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use ahash::{HashMap, RandomState};
-use mltd_assets::util::{persist, temp_file_for};
+use mltd_decode::strip_bytes;
+use mltd_util::fs::{persist, temp_file_for};
 
 use super::lock;
-use super::text::strip_bytes;
 
 /// Maximum length of a file name in bytes.
 ///

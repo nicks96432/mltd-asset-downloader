@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::io::{BufWriter, ErrorKind, Write, stdout};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ use mltd::unity::{Object, RabexExtractor};
 use rayon::ThreadPoolBuilder;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
-use crate::util::{default_parallel, glob_files};
+use crate::util::{default_parallel, escape_control, glob_files};
 
 /// Names of the columns.
 const HEADER: [&str; 5] = ["BUNDLE", "CLASS", "PATH_ID", "NAME", "ORIGINAL_PATH"];
@@ -30,26 +29,6 @@ pub struct BundleListArgs {
     parallel: NonZeroUsize,
 }
 
-/// Escapes the control characters of `field`, so that it cannot break the lines and the columns.
-///
-/// Backslashes are not escaped, because Windows paths have them.
-fn escape(field: &str) -> Cow<'_, str> {
-    if !field.contains(char::is_control) {
-        return Cow::Borrowed(field);
-    }
-
-    let mut escaped = String::with_capacity(field.len() + 1);
-    for c in field.chars() {
-        if c.is_control() {
-            escaped.extend(c.escape_default());
-        } else {
-            escaped.push(c);
-        }
-    }
-
-    Cow::Owned(escaped)
-}
-
 /// Writes one line for each of the `objects` in `bundle`.
 fn write_objects(
     writer: &mut impl Write,
@@ -57,16 +36,16 @@ fn write_objects(
     objects: &[Object],
 ) -> std::io::Result<()> {
     let bundle = bundle.to_string_lossy();
-    let bundle = escape(&bundle);
+    let bundle = escape_control(&bundle);
 
     for object in objects {
         writeln!(
             writer,
             "{bundle}\t{}\t{}\t{}\t{}",
-            escape(object.class.name()),
+            escape_control(object.class.name()),
             object.path_id,
-            escape(&object.name),
-            escape(object.orig_path.as_deref().unwrap_or_default()),
+            escape_control(&object.name),
+            escape_control(object.orig_path.as_deref().unwrap_or_default()),
         )?;
     }
 

@@ -1,23 +1,13 @@
 //! Unpacks `TextAssets`.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use mltd_decode::text::decrypt_text;
-use mltd_decode::{AssetKind, asset_kind};
+use mltd_decode::{AssetKind, asset_kind, strip_bytes};
 use mltd_unity::{Bundle, Object};
 
 use super::output::BundleOutputs;
 use crate::error::{Repr, Result};
-
-/// Removes the `.bytes` extension that Unity adds.
-pub(super) fn strip_bytes(path: &Path) -> PathBuf {
-    if path.extension() == Some(OsStr::new("bytes")) {
-        path.with_extension("")
-    } else {
-        path.to_path_buf()
-    }
-}
 
 /// Writes a [`Class::TextAsset`](mltd_unity::Class::TextAsset) to `output_path` in `outputs`,
 /// removes `.bytes` extension, and decrypts it if it's encrypted and `decrypt` is `true`.
@@ -69,22 +59,4 @@ fn decrypt_data(data: &[u8]) -> Result<Vec<u8>> {
     tracing::trace!(decrypted = %String::from_utf8_lossy(&decrypted));
 
     Ok(decrypted)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_strip_bytes() {
-        for (path, expected) in [
-            ("a/song.acb.bytes", "a/song.acb"),
-            ("a/text.json", "a/text.json"),
-            ("a/new_1.txt", "a/new_1.txt"),
-            ("a/toc.asset", "a/toc.asset"),
-            ("a/name", "a/name"),
-        ] {
-            assert_eq!(strip_bytes(Path::new(path)), Path::new(expected));
-        }
-    }
 }

@@ -24,10 +24,9 @@ pub enum BundleCommand {
     /// - `CLASS`: the Unity class of the object
     /// - `PATH_ID`: the ID of the object in its file
     /// - `NAME`: the name of the object, which can be empty
-    /// - `ORIGINAL_PATH`: the path of the object before it was bundled
+    /// - `ORIGINAL_PATH`: the path of the object before it was bundled, which is empty if the bundle
+    ///   does not record it
     ///
-    /// If the bundle does not record the original path of an object, the path is made from its class
-    /// and its name, for example `assets/Sprite/name`. `AssetBundle` objects have no original path.
     /// Control characters are escaped, for example a tab becomes `\t`.
     #[command(verbatim_doc_comment)]
     List(self::list::BundleListArgs),

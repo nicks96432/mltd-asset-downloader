@@ -12,24 +12,26 @@
 //! The following steps are also done, unless they are disabled by the options:
 //!
 //! - encrypted text assets are decrypted, unless [`Options::decrypt_text`] is `false`
-//! - audio assets are decoded after all the files of the bundle are written, unless
-//!   [`Options::decode_audio`] is `false`
+//! - with the `ffmpeg` feature, audio assets are decoded after all the files of the bundle are
+//!   written, unless the option `decode_audio` is `false`
 
 mod output;
 mod text;
 mod texture;
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::ImageFormat;
-use mltd_assets::util::safe_join;
+#[cfg(feature = "ffmpeg")]
 pub use mltd_decode::audio::{AudioOptions, decode as decode_audio};
 use mltd_unity::compose::{StripGroups, strip_groups};
 use mltd_unity::{Bundle, Class, Extractor, Object, Sprite};
+use mltd_util::{safe_join, sanitize_file_name, sanitize_path};
 
 use self::output::{BundleOutputs, Outputs};
 use crate::error::{Error, Repr, Result};
@@ -52,9 +54,11 @@ pub struct Options {
     /// Whether to decode the audio assets.
     ///
     /// If it is `false`, audios are written as is.
+    #[cfg(feature = "ffmpeg")]
     pub decode_audio: bool,
 
     /// Options of the audio output.
+    #[cfg(feature = "ffmpeg")]
     pub audio: AudioOptions,
 }
 
@@ -78,7 +82,9 @@ impl Options {
             output: output.into(),
             image_format: ImageFormat::Png,
             decrypt_text: true,
+            #[cfg(feature = "ffmpeg")]
             decode_audio: true,
+            #[cfg(feature = "ffmpeg")]
             audio: AudioOptions::default(),
         }
     }
@@ -274,14 +280,15 @@ where
         }
     }
 
+    tracing::debug!(count = audio_paths.len(), "found audio files");
+
     // unload the file before the time-consuming audio decoding
     drop(bundle);
 
     // we should handle audio files after all of them are unpacked because some files may
     // contain informations (Ex: filename) about others
+    #[cfg(feature = "ffmpeg")]
     if options.decode_audio {
-        tracing::debug!(count = audio_paths.len(), "decoding audio files");
-
         for audio_path in audio_paths {
             let result = catch_panic(|| {
                 let output_dir = audio_path
@@ -330,6 +337,25 @@ fn read_sprites<'a>(
     sprites
 }
 
+/// Gets the path of the output file of `object`, relative to the output directory.
+///
+/// It is the original path. If the bundle does not record it, the path is made from the class and the
+/// name.
+fn relative_path(object: &Object) -> Cow<'_, str> {
+    if let Some(path) = &object.orig_path {
+        return Cow::Borrowed(path);
+    }
+
+    let class = sanitize_file_name(object.class.name());
+    let name = sanitize_path(&object.name);
+    // the `.bytes` extension of text assets is removed later
+    let extension = if object.class == Class::TextAsset { ".bytes" } else { "" };
+    let path = format!("assets/{class}/{name}{extension}");
+    tracing::debug!(name = object.name, %class, output = path, "asset has no original path");
+
+    Cow::Owned(path)
+}
+
 /// Unpacks a text asset or a texture of the bundle.
 ///
 /// Returns the output path if it's an audio file.
@@ -341,20 +367,19 @@ fn unpack_object(
     strips: &StripGroups<'_>,
     sprites: &[(&Object, Sprite)],
 ) -> Result<Option<PathBuf>> {
-    let Some(orig_path) = object.orig_path.as_deref() else {
-        tracing::warn!(name = object.name, class = %object.class, "asset has no original path");
-        return Ok(None);
-    };
+    let relative_path = relative_path(object);
 
     tracing::trace!(
         name = object.name,
         class = %object.class,
         path_id = object.path_id,
-        orig_path,
+        orig_path = object.orig_path,
         "unpacking object"
     );
-    let output_path = safe_join(&options.output, orig_path)?;
-    let output_dir = output_path.parent().ok_or_else(|| Repr::UnsafePath(orig_path.to_owned()))?;
+    let output_path = safe_join(&options.output, &relative_path)
+        .ok_or_else(|| Repr::UnsafePath(relative_path.to_string()))?;
+    let output_dir =
+        output_path.parent().ok_or_else(|| Repr::UnsafePath(relative_path.to_string()))?;
 
     std::fs::create_dir_all(output_dir)
         .map_err(|e| Repr::io("create directory", Some(output_dir), e))?;
@@ -374,7 +399,7 @@ mod tests {
     use image::DynamicImage;
     use mltd_unity::{Bundle, Class, Error, Extractor, Object, RabexExtractor, Sprite};
 
-    use super::{Options, list_objects, unpack_all, unpack_file};
+    use super::{Options, list_objects, relative_path, unpack_all, unpack_file};
     use crate::{ErrorKind, init_test_logger};
 
     type Result<T> = std::result::Result<T, Error>;
@@ -431,6 +456,21 @@ mod tests {
             assert_ne!(object.name, "panic", "malformed sprite");
 
             Err(RabexExtractor::new().load_bytes(Vec::new()).err().unwrap())
+        }
+    }
+
+    #[test]
+    fn test_relative_path() {
+        let object = |class, orig_path: Option<&str>| {
+            Object::new(0, 1, class, "../a?/b.gtx".to_owned(), orig_path.map(str::to_owned))
+        };
+
+        for (object, expected) in [
+            (object(Class::TextAsset, Some("assets/c.bytes")), "assets/c.bytes"),
+            (object(Class::TextAsset, None), "assets/TextAsset/a_/b.gtx.bytes"),
+            (object(Class::Texture2D, None), "assets/Texture2D/a_/b.gtx"),
+        ] {
+            assert_eq!(relative_path(&object), expected);
         }
     }
 
