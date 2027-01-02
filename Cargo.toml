@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/mltd"]
 
 [workspace.package]
-version = "4.0.0"
+version = "4.0.0-beta.1"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/nicks96432/mltd-tools"

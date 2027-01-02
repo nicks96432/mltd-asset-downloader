@@ -10,7 +10,7 @@
 ///
 /// Malformed data can cause a trap instead of an error. After a trap, the component instance cannot
 /// be used, and the caller must make a new instance. All the resources of the old instance are lost.
-package mltd:tools@4.0.0;
+package mltd:tools@4.0.0-beta.1;
 
 /// Manifests, which list the assets of a game version.
 interface manifest {

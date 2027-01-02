@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "mltd"
-version = "4.0.0"
+version = "4.0.0-beta.1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "mltd-assets"
-version = "4.0.0"
+version = "4.0.0-beta.1"
 dependencies = [
  "ahash",
  "futures-util",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "mltd-decode"
-version = "4.0.0"
+version = "4.0.0-beta.1"
 dependencies = [
  "aes",
  "ahash",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "mltd-unity"
-version = "4.0.0"
+version = "4.0.0-beta.1"
 dependencies = [
  "ahash",
  "image",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "mltd-wasm"
-version = "4.0.0"
+version = "4.0.0-beta.1"
 dependencies = [
  "image",
  "mltd-assets",
@@ -2819,7 +2819,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vgmstream"
-version = "4.0.0"
+version = "4.0.0-beta.1"
 dependencies = [
  "bitflags",
  "tempfile",
