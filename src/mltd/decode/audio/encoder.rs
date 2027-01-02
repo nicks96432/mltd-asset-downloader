@@ -170,7 +170,12 @@ pub struct EncoderOutputOptions<'a> {
 /// the result is too long for a filename.
 pub(super) fn output_name(prefix: &str, stream_name: &str, subsong_index: usize) -> String {
     match sanitize_file_name(stream_name) {
-        name if name.is_empty() => format!("{prefix}_{subsong_index}"),
+        name if name.is_empty() => {
+            let suffix = format!("_{subsong_index}");
+            let prefix = &prefix
+                [..prefix.floor_char_boundary(MAX_OUTPUT_NAME_LEN.saturating_sub(suffix.len()))];
+            format!("{prefix}{suffix}")
+        }
         name if name.len() <= MAX_OUTPUT_NAME_LEN => name,
         name => {
             let name = &name[..name.floor_char_boundary(MAX_OUTPUT_NAME_LEN)];
@@ -775,6 +780,10 @@ fn to_ffmpeg_channel_layout(
     layout: vgmstream::ChannelMapping,
     channels: i32,
 ) -> Result<ffmpeg_next::ChannelLayout> {
+    if !layout.is_empty() && i32::try_from(layout.bits().count_ones()) != Ok(channels) {
+        return Err(AudioDecodeError::UnsupportedChannelLayout(layout).into());
+    }
+
     match layout {
         layout if layout.is_empty() && channels > 0 => {
             Ok(ffmpeg_next::ChannelLayout::default(channels))
@@ -1054,6 +1063,10 @@ mod tests {
         // the first name is empty
         let name = format!("; {}", "a".repeat(300));
         assert_eq!(output_name("test", &name, 1), name[..200]);
+        // long prefix with empty stream name
+        let fallback = output_name(&"p".repeat(250), "", 12);
+        assert_eq!(fallback.len(), MAX_OUTPUT_NAME_LEN);
+        assert!(fallback.ends_with("_12"));
     }
 
     #[test]

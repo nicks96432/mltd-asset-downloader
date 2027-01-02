@@ -100,7 +100,7 @@ pub fn encrypt_text(plaintext: &[u8]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// This function if unpadding decrypted text failed.
+/// This function fails if unpadding decrypted text fails.
 ///
 /// # Example
 ///
