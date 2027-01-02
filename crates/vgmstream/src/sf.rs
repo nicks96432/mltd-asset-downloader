@@ -224,15 +224,26 @@ impl MemoryStream {
     ///
     /// `user_data` must be the pointer made by [`Self::into_libsf`] and not closed yet.
     unsafe fn from_user_data<'a>(user_data: *mut c_void) -> &'a Self {
+        // SAFETY: the caller makes sure that the pointer is from `Box::into_raw` and not freed.
+        // vgmstream gets only shared references from it, so no mutable reference exists.
         unsafe { &*user_data.cast::<Self>() }
     }
 
+    // The functions below are the callbacks of the `libstreamfile_t` made by [`Self::into_libsf`].
+    // vgmstream calls them with the `user_data` of that `libstreamfile_t`, and does not call them
+    // after `close`.
+
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires. `dst` must be null or valid for
+    /// writes of `length` bytes.
     unsafe extern "C" fn read(
         user_data: *mut c_void,
         dst: *mut u8,
         offset: i64,
         length: c_int,
     ) -> c_int {
+        // SAFETY: the caller makes sure that `user_data` is valid
         let this = unsafe { Self::from_user_data(user_data) };
         let (Ok(offset), Ok(length)) = (usize::try_from(offset), usize::try_from(length)) else {
             return 0;
@@ -245,28 +256,44 @@ impl MemoryStream {
         if dst.is_null() || count == 0 {
             return 0;
         }
+        // SAFETY: `src` has at least `count` bytes, and `dst` is valid for `length` bytes, which is not
+        // less than `count`. `dst` is a buffer of vgmstream, so it does not overlap the file.
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, count) };
 
         c_int::try_from(count).unwrap_or(0)
     }
 
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires.
     unsafe extern "C" fn get_size(user_data: *mut c_void) -> i64 {
+        // SAFETY: the caller makes sure that `user_data` is valid
         let this = unsafe { Self::from_user_data(user_data) };
         i64::try_from(this.file().data.len()).unwrap_or(i64::MAX)
     }
 
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires. The result is valid until `close`.
     unsafe extern "C" fn get_name(user_data: *mut c_void) -> *const c_char {
+        // SAFETY: the caller makes sure that `user_data` is valid
         unsafe { Self::from_user_data(user_data) }.file().name.as_ptr()
     }
 
+    /// # Safety
+    ///
+    /// `user_data` must be as [`Self::from_user_data`] requires. `filename` must be null or a string
+    /// that ends with NUL.
     unsafe extern "C" fn open(
         user_data: *mut c_void,
         filename: *const c_char,
     ) -> *mut vgmstream_sys::libstreamfile_t {
+        // SAFETY: the caller makes sure that `user_data` is valid
         let this = unsafe { Self::from_user_data(user_data) };
         if filename.is_null() {
             return std::ptr::null_mut();
         }
+        // SAFETY: `filename` is not null, and the caller makes sure that it ends with NUL
         let Some(index) = this.find(unsafe { CStr::from_ptr(filename) }) else {
             return std::ptr::null_mut();
         };
@@ -274,12 +301,17 @@ impl MemoryStream {
         Self { files: Arc::clone(&this.files), index }.into_libsf().as_ptr()
     }
 
+    /// # Safety
+    ///
+    /// `libsf` must be null or a pointer made by [`Self::into_libsf`] that is not closed yet.
     unsafe extern "C" fn close(libsf: *mut vgmstream_sys::libstreamfile_t) {
         if libsf.is_null() {
             return;
         }
 
+        // SAFETY: `into_libsf` leaked both boxes, and the caller makes sure that they are not freed yet
         let libsf = unsafe { Box::from_raw(libsf) };
+        // SAFETY: same as above
         drop(unsafe { Box::from_raw(libsf.user_data.cast::<Self>()) });
     }
 }
