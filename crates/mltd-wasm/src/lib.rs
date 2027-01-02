@@ -1,14 +1,15 @@
-//! WebAssembly component of the [`mltd`] library, made with [`wit_bindgen`].
+//! WebAssembly component of the MLTD tools, made with [`wit_bindgen`].
 
-#![warn(clippy::all, clippy::pedantic)]
+// the code made by `wit_bindgen::generate!` and `export!` is unsafe
+#![allow(unsafe_code)]
 
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::LazyLock;
 
-use mltd::unity::rabex::RabexBundle;
-use mltd::unity::{Bundle as _, Object, RabexExtractor};
-use vgmstream::{Config, Format, SampleFormat, StreamFile, VgmStream};
+use mltd_assets::manifest::ManifestEntry;
+use mltd_unity::rabex::RabexBundle;
+use mltd_unity::{Bundle as _, Object, RabexExtractor};
 
 use crate::bindings::exports::mltd::mltd::{audio, manifest, text, unity};
 
@@ -29,18 +30,18 @@ bindings::export!(Component with_types_in bindings);
 
 impl text::Guest for Component {
     fn decrypt(cipher: Vec<u8>) -> Result<Vec<u8>, String> {
-        mltd::decode::text::decrypt_text(&cipher).map_err(to_string)
+        mltd_decode::text::decrypt_text(&cipher).map_err(to_string)
     }
 
     fn encrypt(plaintext: Vec<u8>) -> Vec<u8> {
-        mltd::decode::text::encrypt_text(&plaintext)
+        mltd_decode::text::encrypt_text(&plaintext)
     }
 }
 
 /// A parsed manifest, the `manifest` resource.
-pub struct Manifest(mltd::manifest::Manifest);
+pub struct Manifest(mltd_assets::manifest::Manifest);
 
-fn entry(name: &str, entry: &mltd::manifest::ManifestEntry) -> manifest::Entry {
+fn entry(name: &str, entry: &ManifestEntry) -> manifest::Entry {
     manifest::Entry {
         name: name.to_owned(),
         sha1: entry.0.clone(),
@@ -55,7 +56,7 @@ impl manifest::Guest for Component {
 
 impl manifest::GuestManifest for Manifest {
     fn parse(data: Vec<u8>) -> Result<manifest::Manifest, String> {
-        let inner = mltd::manifest::Manifest::from_slice(&data).map_err(to_string)?;
+        let inner = mltd_assets::manifest::Manifest::from_slice(&data).map_err(to_string)?;
         Ok(manifest::Manifest::new(Self(inner)))
     }
 
@@ -74,7 +75,7 @@ impl manifest::GuestManifest for Manifest {
     fn diff(&self, other: manifest::ManifestBorrow<'_>) -> manifest::Diff {
         let other = &other.get::<Self>().0;
         let diff = other.diff(&self.0);
-        let list = |map: &HashMap<&String, &mltd::manifest::ManifestEntry, _>| {
+        let list = |map: &HashMap<&String, &ManifestEntry, _>| {
             let mut list: Vec<_> = map.iter().map(|(name, e)| entry(name, e)).collect();
             list.sort_by(|a, b| a.name.cmp(&b.name));
             list
@@ -141,70 +142,32 @@ impl unity::GuestBundle for Bundle {
     }
 }
 
-/// Number of streams in the file of `format`.
-///
-/// Formats without subsongs report 0, and have one stream.
-fn stream_count(format: &Format) -> u32 {
-    u32::try_from(format.subsong_count).unwrap_or(0).max(1)
-}
-
-/// Opens `subsong` (from 1, or 0 for the default one) of an audio file in memory,
-/// to decode it to `f32` samples.
-fn open_audio(sf: &mut StreamFile, subsong: u32) -> Result<(VgmStream, Format), String> {
-    let mut vgmstream = VgmStream::new().map_err(to_string)?;
-    vgmstream.setup(Some(&Config { force_sfmt: Some(SampleFormat::Float), ..Config::default() }));
-    vgmstream.open(sf, subsong as usize).map_err(to_string)?;
-
-    // vgmstream ignores the index if the format has no subsongs
-    let format = vgmstream.format().map_err(to_string)?;
-    let count = stream_count(&format);
-    if subsong > count {
-        return Err(format!("subsong {subsong} out of range, the file has {count}"));
-    }
-
-    Ok((vgmstream, format))
-}
-
 impl audio::Guest for Component {
     fn streams(name: String, data: Vec<u8>) -> Result<Vec<audio::StreamInfo>, String> {
-        let mut sf = StreamFile::from_bytes(&name, data).map_err(to_string)?;
-        let (_, format) = open_audio(&mut sf, 0)?;
+        let streams = mltd_decode::audio::streams(&name, data).map_err(to_string)?;
 
-        (1..=stream_count(&format))
-            .map(|subsong| {
-                let (_, format) = open_audio(&mut sf, subsong)?;
+        streams
+            .into_iter()
+            .map(|stream| {
                 Ok(audio::StreamInfo {
-                    subsong,
-                    name: format.stream_name,
-                    channels: u32::try_from(format.channels).map_err(to_string)?,
-                    sample_rate: u32::try_from(format.sample_rate).map_err(to_string)?,
-                    samples: u64::try_from(format.play_samples).map_err(to_string)?,
+                    subsong: u32::try_from(stream.subsong).map_err(to_string)?,
+                    name: stream.name,
+                    channels: stream.channels,
+                    sample_rate: stream.sample_rate,
+                    samples: stream.samples,
                 })
             })
             .collect()
     }
 
     fn decode(name: String, data: Vec<u8>, subsong: u32) -> Result<audio::Pcm, String> {
-        if subsong == 0 {
-            return Err("subsong 0 out of range, subsongs start from 1".to_owned());
-        }
-        let mut sf = StreamFile::from_bytes(&name, data).map_err(to_string)?;
-        let (mut vgmstream, format) = open_audio(&mut sf, subsong)?;
-        if format.sample_format != SampleFormat::Float {
-            return Err(format!("unexpected sample format {:?}", format.sample_format));
-        }
-
-        let mut samples = Vec::new();
-        while !vgmstream.done() {
-            let bytes = vgmstream.render().map_err(to_string)?;
-            let (chunks, _) = bytes.as_chunks::<4>();
-            samples.extend(chunks.iter().map(|b| f32::from_ne_bytes(*b)));
-        }
+        let pcm =
+            mltd_decode::audio::decode_pcm(&name, data, subsong as usize).map_err(to_string)?;
 
         Ok(audio::Pcm {
-            channels: u32::try_from(format.channels).map_err(to_string)?,
-            sample_rate: u32::try_from(format.sample_rate).map_err(to_string)?,
-            samples,
+            channels: pcm.channels,
+            sample_rate: pcm.sample_rate,
+            samples: pcm.samples,
         })
     }
 }

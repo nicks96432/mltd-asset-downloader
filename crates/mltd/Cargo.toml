@@ -1,0 +1,66 @@
+[package]
+name = "mltd"
+version.workspace = true
+description = "A CLI made for assets in THE iDOLM@STER® MILLION LIVE! THEATER DAYS (MLTD)"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+keywords = ["MLTD", "downloader", "mirishita", "theaterdays", "unity", "unpack"]
+categories = ["command-line-utilities"]
+build = "build.rs"
+
+[features]
+default = ["cli"]
+cli = [
+  "dep:anyhow",
+  "dep:clap",
+  "dep:clap-verbosity-flag",
+  "dep:futures-util",
+  "dep:glob",
+  "dep:human_bytes",
+  "dep:indicatif",
+  "dep:tokio",
+  "dep:tracing-subscriber",
+]
+
+[[bin]]
+name = "mltd"
+required-features = ["cli"]
+
+[[test]]
+name = "unpack"
+required-features = ["cli"]
+
+[dependencies]
+ahash.workspace = true
+anyhow = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+clap-verbosity-flag = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+glob = { workspace = true, optional = true }
+human_bytes = { workspace = true, optional = true }
+image = { workspace = true, features = ["jpeg", "png", "webp"] }
+indicatif = { workspace = true, optional = true }
+mltd-assets = { workspace = true, features = ["download"] }
+mltd-decode = { workspace = true, features = ["audio", "ffmpeg", "text"] }
+mltd-unity.workspace = true
+rayon.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+assert_cmd.workspace = true
+assert_fs.workspace = true
+predicates.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+vergen.workspace = true
+vergen-gitcl.workspace = true
+
+[lints]
+workspace = true
