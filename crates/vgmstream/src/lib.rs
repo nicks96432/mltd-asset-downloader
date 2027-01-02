@@ -452,9 +452,15 @@ impl VgmStream {
         };
 
         let vgmstream_sys::libvgmstream_decoder_t { buf, buf_bytes, .. } = decoder;
+        let len = usize::try_from(*buf_bytes).map_err(|_| Error::OutOfRange("buffer length"))?;
+        if len == 0 {
+            return Ok(&[]);
+        }
+        if (*buf).is_null() {
+            return Err(Error::NullPointer("vgmstream->decoder->buf".to_string()));
+        }
 
-        let buf: &[u8] =
-            unsafe { std::slice::from_raw_parts(*buf as *const _, *buf_bytes as usize) };
+        let buf: &[u8] = unsafe { std::slice::from_raw_parts((*buf).cast(), len) };
 
         Ok(buf)
     }
@@ -469,7 +475,7 @@ impl VgmStream {
 
     /// Same as [`Self::render`], but fills some external buffer (also updates lib->decoder attributes)
     ///
-    /// It decodes `buf.len() / sample_size / input_channels` samples. Note that may return less than
+    /// It decodes `buf.len() / sample_size / channels` samples. Note that may return less than
     /// requested samples. (such as near EOF)
     ///
     /// # Errors
@@ -498,8 +504,14 @@ impl VgmStream {
     /// }
     /// ```
     pub fn fill(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-        let Format { sample_size, input_channels, .. } = self.format()?;
-        let frames = c_int::try_from(buf.len() / sample_size as usize / input_channels as usize)
+        let Format { sample_size, channels, .. } = self.format()?;
+        let frame_size = usize::try_from(sample_size)
+            .ok()
+            .zip(usize::try_from(channels).ok())
+            .and_then(|(s, c)| s.checked_mul(c))
+            .filter(|&size| size > 0)
+            .ok_or(Error::OutOfRange("frame size"))?;
+        let frames = c_int::try_from(buf.len() / frame_size)
             .map_err(|_| Error::OutOfRange("buffer length"))?;
 
         if unsafe {
@@ -515,7 +527,7 @@ impl VgmStream {
 
         let vgmstream_sys::libvgmstream_decoder_t { buf_bytes, .. } = decoder;
 
-        Ok(*buf_bytes as usize)
+        usize::try_from(*buf_bytes).map_err(|_| Error::OutOfRange("buffer length"))
     }
 
     /// Gets current position within the song.
@@ -581,13 +593,14 @@ pub fn extensions() -> &'static [&'static str] {
     static EXTENSIONS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
         let mut ext_count = 0;
 
-        unsafe {
-            let exts = vgmstream_sys::libvgmstream_get_extensions(&raw mut ext_count);
-            std::slice::from_raw_parts(exts, ext_count as usize)
+        let exts = unsafe { vgmstream_sys::libvgmstream_get_extensions(&raw mut ext_count) };
+        if exts.is_null() || ext_count <= 0 {
+            return Vec::new();
         }
-        .iter()
-        .map(|p| unsafe { CStr::from_ptr(*p) }.to_str().unwrap())
-        .collect()
+        unsafe { std::slice::from_raw_parts(exts, ext_count as usize) }
+            .iter()
+            .map(|p| unsafe { CStr::from_ptr(*p) }.to_str().unwrap())
+            .collect()
     });
 
     &EXTENSIONS
@@ -601,13 +614,15 @@ pub fn common_extensions() -> &'static [&'static str] {
         std::sync::LazyLock::new(|| {
             let mut ext_count = 0;
 
-            unsafe {
-                let exts = vgmstream_sys::libvgmstream_get_common_extensions(&raw mut ext_count);
-                std::slice::from_raw_parts(exts, ext_count as usize)
+            let exts =
+                unsafe { vgmstream_sys::libvgmstream_get_common_extensions(&raw mut ext_count) };
+            if exts.is_null() || ext_count <= 0 {
+                return Vec::new();
             }
-            .iter()
-            .map(|p| unsafe { CStr::from_ptr(*p) }.to_str().unwrap())
-            .collect()
+            unsafe { std::slice::from_raw_parts(exts, ext_count as usize) }
+                .iter()
+                .map(|p| unsafe { CStr::from_ptr(*p) }.to_str().unwrap())
+                .collect()
         });
 
     &COMMON_EXTENSIONS

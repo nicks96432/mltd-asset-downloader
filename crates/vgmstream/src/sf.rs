@@ -81,6 +81,9 @@ impl StreamFile {
     pub fn buffered(mut self) -> Result<Self, Error> {
         let inner = unsafe { vgmstream_sys::libstreamfile_open_buffered(self.inner.as_ptr()) };
         if inner.is_null() {
+            // upstream `api_libsf_cache.c` closes `ext_libsf` on buffer `calloc` failure, so
+            // dropping `self` here would double-free it
+            std::mem::forget(self);
             return Err(Error::VgmStream("libstreamfile_open_buffered".to_string()));
         }
 
@@ -166,6 +169,9 @@ impl MemoryFile {
         };
 
         let count = length.min(src.len());
+        if dst.is_null() || count == 0 {
+            return 0;
+        }
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, count) };
 
         c_int::try_from(count).unwrap_or(0)

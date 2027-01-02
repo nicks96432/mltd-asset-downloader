@@ -185,6 +185,9 @@ impl audio::Guest for Component {
     }
 
     fn decode(name: String, data: Vec<u8>, subsong: u32) -> Result<audio::Pcm, String> {
+        if subsong == 0 {
+            return Err("subsong 0 out of range, subsongs start from 1".to_owned());
+        }
         let mut sf = StreamFile::from_bytes(&name, data).map_err(to_string)?;
         let (mut vgmstream, format) = open_audio(&mut sf, subsong)?;
         if format.sample_format != SampleFormat::Float {

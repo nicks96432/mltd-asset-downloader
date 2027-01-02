@@ -88,7 +88,7 @@ fn build(vgmstream_path: &Path, target_os: &str, wasi_sysroot: Option<&Path>) {
 
     let mut search_path = dst.join("build").join("src");
     // only Visual Studio generator puts the outputs in a directory per configuration
-    if target_os == "windows" {
+    if target_os == "windows" && search_path.join(config.get_profile()).is_dir() {
         search_path = search_path.join(config.get_profile());
     }
     println!("cargo:rustc-link-search=native={}", search_path.display());
