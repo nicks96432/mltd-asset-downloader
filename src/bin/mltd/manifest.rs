@@ -78,9 +78,9 @@ pub async fn diff_manifest(args: &ManifestDiffArgs) -> Result<()> {
 
     let diff = first_manifest.diff(&second_manifest);
 
-    let added_bytes = diff.added.values().fold(0, |acc, v| acc + v.2);
-    let updated_bytes = diff.updated.values().fold(0, |acc, v| acc + v.2);
-    let removed_bytes = diff.removed.values().fold(0, |acc, v| acc + v.2);
+    let added_bytes: u64 = diff.added.values().map(|v| v.2 as u64).sum();
+    let updated_bytes: u64 = diff.updated.values().map(|v| v.2 as u64).sum();
+    let removed_bytes: u64 = diff.removed.values().map(|v| v.2 as u64).sum();
 
     let added_files_count = diff.added.len();
     let updated_files_count = diff.updated.len();

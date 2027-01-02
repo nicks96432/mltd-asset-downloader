@@ -134,7 +134,12 @@ async fn download_task<P>(
 where
     P: AsRef<Path>,
 {
-    let file_name = String::from(output_path.as_ref().file_name().unwrap().to_str().unwrap());
+    let file_name = output_path
+        .as_ref()
+        .file_name()
+        .unwrap_or(output_path.as_ref().as_os_str())
+        .to_string_lossy()
+        .into_owned();
     let progress_bar =
         multi_progress.insert_from_back(1, create_progress_bar().with_message(file_name));
 
