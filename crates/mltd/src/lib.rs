@@ -1,6 +1,6 @@
 //! Library of the `mltd` command line tool.
 //!
-//! [![github]](https://github.com/nicks96432/mltd-asset-downloader)
+//! [![github]](https://github.com/nicks96432/mltd-tools)
 //!
 //! [github]: https://img.shields.io/badge/github-333333?style=for-the-badge&labelColor=555555&logo=github
 //!

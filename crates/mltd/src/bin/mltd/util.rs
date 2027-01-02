@@ -1,35 +1,15 @@
 use std::convert::Infallible;
 use std::fmt::{Display, Formatter};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use clap::ValueEnum;
 use human_bytes::human_bytes;
 use indicatif::{ProgressBar, ProgressFinish, ProgressStyle};
 use mltd::assets::asset::{Asset, AssetInfo, Platform};
 use mltd::assets::manifest::Manifest;
 use mltd::assets::util::Progress;
-
-/// Platform variant accepted on the command line.
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum PlatformArg {
-    /// Android platform
-    Android,
-
-    /// iOS platform
-    #[allow(clippy::upper_case_acronyms)]
-    IOS,
-}
-
-impl From<PlatformArg> for Platform {
-    fn from(value: PlatformArg) -> Self {
-        match value {
-            PlatformArg::Android => Self::Android,
-            PlatformArg::IOS => Self::IOS,
-        }
-    }
-}
 
 /// Downloads the manifest of `version` (the latest if `None`), optionally saving the raw file.
 pub async fn fetch_manifest(
@@ -125,6 +105,11 @@ impl Progress for BarProgress<'_> {
     fn advance(&mut self, delta: u64) {
         self.0.inc(delta);
     }
+}
+
+/// Gets the default number of parallel tasks, which is the number of CPUs.
+pub fn default_parallel() -> NonZeroUsize {
+    std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
 }
 
 /// Expands the glob `patterns` to the files they match, and warns about the other matches.

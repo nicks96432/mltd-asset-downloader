@@ -7,39 +7,39 @@ use mltd::decode::audio::AudioOptions;
 use mltd::pipeline::{Options, unpack_all};
 use mltd::unity::RabexExtractor;
 
-use crate::audio::AudioArgs;
-use crate::util::glob_files;
+use crate::args::AudioArgs;
+use crate::util::{default_parallel, glob_files};
 
 #[derive(Debug, Args)]
-#[command(author, version, about, arg_required_else_help(true))]
-pub struct UnpackerArgs {
-    /// The input files, supports glob patterns
+#[command(arg_required_else_help = true)]
+pub struct BundleUnpackArgs {
+    /// The asset bundles to unpack, which can be glob patterns
     #[arg(value_name = "PATH", num_args = 1.., required = true)]
     pub input_paths: Vec<String>,
 
     /// The output directory
     ///
     /// If different images or texts have the same path, the name of the bundle is added to their
-    /// file names
+    /// file names.
     #[arg(short, long, value_name = "DIR", display_order = 1)]
     #[arg(default_value_os_t = PathBuf::from("output"))]
     pub output: PathBuf,
 
-    /// Write encrypted text and audio assets as is
-    #[arg(long, alias = "no-decrypt", display_order = 2)]
+    /// Write text and audio assets as they are, without decryption and decoding
+    #[arg(long, display_order = 2)]
     pub raw: bool,
 
-    #[clap(flatten)]
+    #[command(flatten)]
     pub audio: AudioArgs,
 
-    /// Extension for image output
+    /// Image output format, which is also the extension of the output files, such as png, jpg or webp
     #[arg(long, value_name = "EXT", display_order = 2)]
     #[arg(value_parser = parse_image_format, default_value = "png")]
     pub image_ext: image::ImageFormat,
 
-    /// The number of asset to unpack at the same time
-    #[arg(short = 'P', long, value_name = "CPUS", display_order = 2)]
-    #[arg(default_value_t = std::thread::available_parallelism().unwrap_or_else(|_|1.try_into().unwrap()))]
+    /// The number of bundles to unpack at the same time
+    #[arg(short = 'P', long, value_name = "COUNT", display_order = 2)]
+    #[arg(default_value_t = default_parallel())]
     pub parallel: NonZeroUsize,
 }
 
@@ -55,8 +55,8 @@ fn parse_image_format(s: &str) -> Result<image::ImageFormat> {
     Ok(image_format)
 }
 
-impl From<&UnpackerArgs> for Options {
-    fn from(args: &UnpackerArgs) -> Self {
+impl From<&BundleUnpackArgs> for Options {
+    fn from(args: &BundleUnpackArgs) -> Self {
         let mut options = Self::new(args.output.clone());
         options.image_format = args.image_ext;
         options.decrypt_text = !args.raw;
@@ -67,7 +67,7 @@ impl From<&UnpackerArgs> for Options {
     }
 }
 
-pub fn unpack_files(args: &UnpackerArgs) -> Result<()> {
+pub fn unpack_bundles(args: &BundleUnpackArgs) -> Result<()> {
     let files = glob_files(&args.input_paths)?.into_iter();
 
     let options = Options::from(args);

@@ -1,10 +1,34 @@
+//! Arguments that more than one command uses.
+
 use anyhow::{Result, anyhow};
-use clap::Args;
+use clap::{Args, ValueEnum};
+use mltd::assets::asset::Platform;
 use mltd::decode::audio::AudioOptions;
 
+/// Platform variant accepted on the command line.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PlatformArg {
+    /// Android platform
+    Android,
+
+    /// iOS platform
+    #[allow(clippy::upper_case_acronyms)]
+    IOS,
+}
+
+impl From<PlatformArg> for Platform {
+    fn from(value: PlatformArg) -> Self {
+        match value {
+            PlatformArg::Android => Self::Android,
+            PlatformArg::IOS => Self::IOS,
+        }
+    }
+}
+
+/// Options of the audio output.
 #[derive(Debug, Args)]
 pub struct AudioArgs {
-    /// Audio output format extension
+    /// Audio output format, which is also the extension of the output files
     #[arg(long = "audio-format", value_name = "FORMAT", display_order = 2)]
     #[arg(default_value_t = String::from("wav"))]
     pub format: String,
@@ -14,17 +38,18 @@ pub struct AudioArgs {
     #[arg(default_value_t = String::from("pcm_s16le"))]
     pub codec: String,
 
-    /// Encoder bit rate in bits per second, defaults to the bit rate of the codec
+    /// Encoder bit rate in bits per second, which the codec selects by default
     ///
-    /// This option is unused in lossless codecs, such as `pcm_s16le` and `flac`
+    /// The suffixes `k` and `M` are accepted, for example `320k`. Lossless codecs, such as
+    /// `pcm_s16le` and `flac`, do not use this option.
     #[arg(long = "audio-bitrate", value_name = "BITRATE", display_order = 2)]
     #[arg(value_parser = parse_bit_rate)]
     pub bit_rate: Option<usize>,
 
-    /// Arguments to pass to ffmpeg encoder for audio output
+    /// Arguments to pass to the `FFmpeg` encoder
     ///
-    /// Value should be a list of -arg=value pairs separated by commas, for example
-    /// `-compression_level=12,-ar=48000`
+    /// The value is a list of -arg=value pairs separated by commas, for example
+    /// `--audio-args=-compression_level=12,-ar=48000`.
     #[arg(long = "audio-args", value_name = "ARGS", display_order = 2)]
     #[arg(value_parser = parse_key_val, value_delimiter = ',', allow_hyphen_values = true)]
     pub args: Vec<(String, String)>,

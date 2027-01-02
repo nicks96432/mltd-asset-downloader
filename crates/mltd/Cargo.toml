@@ -29,7 +29,7 @@ name = "mltd"
 required-features = ["cli"]
 
 [[test]]
-name = "unpack"
+name = "cli"
 required-features = ["cli"]
 
 [dependencies]

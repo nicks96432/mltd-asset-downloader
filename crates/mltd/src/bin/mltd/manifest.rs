@@ -1,3 +1,5 @@
+//! The `manifest` commands.
+
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -5,10 +7,11 @@ use clap::{Args, Subcommand};
 use mltd::assets::asset::{Asset, AssetInfo, Platform};
 use mltd::assets::net::MatsuriApiClient;
 
-use crate::util::{BarProgress, ManifestSource, PlatformArg, create_progress_bar};
+use crate::args::PlatformArg;
+use crate::util::{BarProgress, ManifestSource, create_progress_bar};
 
 #[derive(Args)]
-#[command(about, arg_required_else_help(true))]
+#[command(arg_required_else_help = true)]
 pub struct ManifestArgs {
     #[command(subcommand)]
     pub command: ManifestCommand,
@@ -16,42 +19,44 @@ pub struct ManifestArgs {
 
 #[derive(Subcommand)]
 pub enum ManifestCommand {
-    /// Compute the difference between two manifests
-    Diff(ManifestDiffArgs),
+    /// List the available manifest versions
+    List,
 
-    /// Download a manifest
+    /// Download a manifest from the MLTD asset server
     Download(ManifestDownloadArgs),
 
-    /// List available manifests
-    List,
+    /// Count the assets that are added, updated and removed between two manifests
+    Diff(ManifestDiffArgs),
 }
 
 #[derive(Args)]
+#[command(arg_required_else_help = true)]
 pub struct ManifestDiffArgs {
-    /// The first manifest, a version number or a file path
+    /// The old manifest, which is a version number or a file path
     #[arg(value_name = "VERSION|PATH")]
     first: ManifestSource,
 
-    /// The second manifest, a version number or a file path
+    /// The new manifest, which is a version number or a file path
     #[arg(value_name = "VERSION|PATH")]
     second: ManifestSource,
 
-    /// The platform variant, required if any manifest is specified by version
+    /// The platform variant, required if a manifest is a version number
     #[arg(long, value_enum, value_name = "PLATFORM")]
     platform: Option<PlatformArg>,
 }
 
 #[derive(Args)]
+#[command(arg_required_else_help = true)]
 pub struct ManifestDownloadArgs {
     /// The platform variant to download
-    #[arg(value_enum, value_name = "VARIANT")]
+    #[arg(value_enum, value_name = "PLATFORM")]
     pub platform: PlatformArg,
 
-    /// The manifest version to download, defaults to the latest version
+    /// The manifest version to download, which is the latest version by default
     #[arg(long, value_name = "VERSION")]
     pub asset_version: Option<u64>,
 
-    /// The output path, defaults to the original manifest file name
+    /// The output path, which is the original file name of the manifest by default
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
@@ -108,8 +113,8 @@ pub async fn list_manifests() -> Result<()> {
 
 pub async fn manifest_main(args: &ManifestArgs) -> Result<()> {
     match &args.command {
-        ManifestCommand::Diff(args) => diff_manifest(args).await,
-        ManifestCommand::Download(args) => download_manifest(args).await,
         ManifestCommand::List => list_manifests().await,
+        ManifestCommand::Download(args) => download_manifest(args).await,
+        ManifestCommand::Diff(args) => diff_manifest(args).await,
     }
 }

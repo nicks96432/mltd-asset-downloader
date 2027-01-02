@@ -14,37 +14,35 @@ use mltd::assets::net::AssetVersion;
 use mltd::assets::util::safe_join;
 use tokio::fs::create_dir_all;
 
+use crate::args::PlatformArg;
 use crate::util::{
-    BarProgress, ManifestSource, PlatformArg, create_progress_bar, fetch_manifest, format_size,
+    BarProgress, ManifestSource, create_progress_bar, default_parallel, fetch_manifest, format_size,
 };
 
 type HashSet<T> = std::collections::HashSet<T, RandomState>;
 
 #[derive(Debug, Args)]
-#[command(about, arg_required_else_help = true)]
-pub struct DownloaderArgs {
+#[command(arg_required_else_help = true)]
+pub struct AssetDownloadArgs {
     /// The platform variant to download
-    #[arg(value_enum, value_name = "Platform")]
+    #[arg(value_enum, value_name = "PLATFORM")]
     platform: PlatformArg,
 
-    /// The asset version to download, defaults to the latest
+    /// The asset version to download, which is the latest version by default
     #[arg(long, value_name = "VERSION")]
     asset_version: Option<u64>,
 
-    /// The output path
+    /// The output directory
     #[arg(short, long, value_name = "DIR", default_value_os_t = PathBuf::from("assets"))]
     output_dir: PathBuf,
 
     /// The number of parallel downloads
-    #[arg(
-        short = 'P',
-        long,
-        value_name = "CPUS",
-        default_value_t = std::thread::available_parallelism().unwrap_or_else(|_| 1.try_into().unwrap())
-    )]
+    #[arg(short = 'P', long, value_name = "COUNT", default_value_t = default_parallel())]
     parallel: NonZeroUsize,
 
-    /// The manifest file to download from, instead of fetching from the asset server
+    /// The manifest file to use, instead of the one from the asset server
+    ///
+    /// `--asset-version` must be the version of this manifest.
     #[arg(long, value_name = "MANIFEST", requires = "asset_version")]
     manifest: Option<PathBuf>,
 
@@ -54,18 +52,18 @@ pub struct DownloaderArgs {
 
     /// Only download assets newer than this asset version or manifest file
     ///
-    /// The asset server does not save manifest files that is too old, so it's recommended to use
-    /// `--save-manifest` option to save the manifest for future use
+    /// The asset server does not keep old manifests. Use `--save-manifest` to save the manifest for
+    /// future use. A plain number is an asset version, so put `./` before a file with such a name.
     #[arg(long, value_name = "VERSION|MANIFEST")]
     since: Option<ManifestSource>,
 
-    /// Only download assets that matches this glob pattern, can be specified multiple times
+    /// Only download assets that match this glob pattern, can be specified multiple times
     #[arg(short = 'I', long, value_name = "PATTERN")]
     include: Vec<glob::Pattern>,
 
     /// Skip assets that already exist in the output directory with the same file size
     ///
-    /// Only the file size is compared, so an updated asset with an unchanged size is not detected
+    /// Only the file size is compared, so an updated asset with the same size is not detected.
     #[arg(long)]
     skip_existing: bool,
 }
@@ -73,7 +71,7 @@ pub struct DownloaderArgs {
 /// Selects the manifest entries to download according to `--since` and `--include`.
 async fn select_entries<'a>(
     manifest: &'a Manifest,
-    args: &DownloaderArgs,
+    args: &AssetDownloadArgs,
 ) -> Result<Vec<(&'a String, &'a ManifestEntry)>> {
     let changed = match &args.since {
         Some(since) => {
@@ -164,7 +162,7 @@ where
     Ok(())
 }
 
-pub async fn download_assets(args: &DownloaderArgs) -> Result<()> {
+pub async fn download_assets(args: &AssetDownloadArgs) -> Result<()> {
     tracing::debug!(output_dir = %args.output_dir.display(), "creating output directory");
     create_dir_all(&args.output_dir).await?;
 
@@ -209,7 +207,7 @@ pub async fn download_assets(args: &DownloaderArgs) -> Result<()> {
     );
 
     tracing::trace!("create MultiProgress");
-    let multi_progress = MultiProgress::with_draw_target(ProgressDrawTarget::stdout_with_hz(5));
+    let multi_progress = MultiProgress::with_draw_target(ProgressDrawTarget::stderr_with_hz(5));
     multi_progress.set_alignment(MultiProgressAlignment::Bottom);
     multi_progress.set_move_cursor(true);
 

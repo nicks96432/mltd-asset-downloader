@@ -74,7 +74,7 @@ pub enum ErrorKind {
     /// An image cannot be encoded.
     Image,
 
-    /// The code that unpacks a bundle panicked, which malformed data can cause.
+    /// The code that reads a bundle or decodes audio panicked, which malformed data can cause.
     Panicked,
 
     /// An output path has no parent directory.
@@ -107,7 +107,7 @@ pub(crate) enum Repr {
     #[error("image error: {0}")]
     Image(#[from] image::ImageError),
 
-    #[error("panicked while unpacking: {0}")]
+    #[error("panicked: {0}")]
     Panicked(String),
 
     #[error("unsafe path: {0}")]

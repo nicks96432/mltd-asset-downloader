@@ -105,6 +105,39 @@ fn catch_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
         .unwrap_or_else(|payload| Err(Repr::Panicked(panic_message(payload.as_ref())).into()))
 }
 
+/// Lists the objects in a single .unity3d file.
+///
+/// # Errors
+///
+/// This method fails if the file cannot be loaded, or if it is malformed and the parser panics.
+///
+/// # Example
+///
+/// ```
+/// use std::path::Path;
+///
+/// use mltd::pipeline::list_objects;
+/// use mltd::unity::RabexExtractor;
+///
+/// let path = Path::new("../../tests/test_text.unity3d");
+/// for object in list_objects(&mut RabexExtractor::new(), path).unwrap() {
+///     println!("{} {}", object.class, object.name);
+/// }
+/// ```
+pub fn list_objects<E>(extractor: &mut E, path: &Path) -> Result<Vec<Object>>
+where
+    E: Extractor,
+{
+    // the files are read in parallel, so the span tells which file a message is about
+    let span = tracing::info_span!("list_objects", input = %path.display());
+    let _entered = span.enter();
+
+    catch_panic(|| {
+        let bundle = extractor.load(path)?;
+        Ok(bundle.objects().to_vec())
+    })
+}
+
 /// Unpacks the files with the given extractors, each of them handles one file at a time.
 ///
 /// Returns the files that failed to unpack, with the reasons.
@@ -338,7 +371,7 @@ mod tests {
     use image::DynamicImage;
     use mltd_unity::{Bundle, Class, Error, Extractor, Object, RabexExtractor, Sprite};
 
-    use super::{Options, unpack_all, unpack_file};
+    use super::{Options, list_objects, unpack_all, unpack_file};
     use crate::{ErrorKind, init_test_logger};
 
     type Result<T> = std::result::Result<T, Error>;
@@ -410,6 +443,19 @@ mod tests {
         assert_eq!(failures[0].0, Path::new("panic"));
         assert!(format!("{:?}", failures[0].1).contains("malformed bundle"));
         assert!(dir.path().join("assets/image_0.png").is_file());
+    }
+
+    #[test]
+    fn test_list_objects() {
+        let mut extractor = FakeExtractor("image");
+
+        let error = list_objects(&mut extractor, Path::new("panic")).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Panicked);
+        assert!(error.to_string().contains("malformed bundle"));
+
+        let objects = list_objects(&mut extractor, Path::new("objects")).unwrap();
+        let names: Vec<_> = objects.iter().map(|object| object.name.as_str()).collect();
+        assert_eq!(names, ["bad", "panic", "panic", "image"]);
     }
 
     #[test]

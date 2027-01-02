@@ -1,18 +1,20 @@
-mod audio;
+mod args;
+mod asset;
+mod bundle;
 mod decode;
-mod download;
 mod manifest;
-mod unpack;
 mod util;
 
-use std::io::{IsTerminal, stdout};
+use std::io::{IsTerminal, stderr};
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_verbosity_flag::{InfoLevel, Verbosity};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+
+use self::asset::AssetCommand;
 
 #[derive(Parser)]
 #[command(author, version = env!("VERGEN_GIT_DESCRIBE"), long_version = env!("MLTD_VERSION_LONG"))]
@@ -27,17 +29,33 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Decrypt text and audio assets
-    Decode(self::decode::DecoderArgs),
-
-    /// Download assets from MLTD asset server
-    Download(self::download::DownloaderArgs),
-
-    /// Unpack files from MLTD asset bundles
-    Unpack(self::unpack::UnpackerArgs),
-
-    /// Download manifest from MLTD asset server
+    /// List, download and compare asset manifests
     Manifest(self::manifest::ManifestArgs),
+
+    /// Download assets
+    Asset(self::asset::AssetArgs),
+
+    /// List and unpack Unity asset bundles
+    Bundle(self::bundle::BundleArgs),
+
+    /// Decrypt text files and decode audio files
+    Decode(self::decode::DecodeArgs),
+}
+
+/// Parses the command line, and exits if it is not correct.
+fn parse_args() -> Cli {
+    let mut command = Cli::command();
+    let matches = command.get_matches_mut();
+
+    let result = match (command.find_subcommand_mut("decode"), matches.subcommand_matches("decode"))
+    {
+        (Some(command), Some(matches)) => self::decode::check_matches(command, matches),
+        _ => Ok(()),
+    };
+
+    result
+        .and_then(|()| Cli::from_arg_matches(&matches))
+        .unwrap_or_else(|e| e.format(&mut command).exit())
 }
 
 fn run_async<F: std::future::Future<Output = Result<()>>>(
@@ -63,14 +81,16 @@ fn run_async<F: std::future::Future<Output = Result<()>>>(
 }
 
 fn main() -> Result<()> {
-    let args = Cli::parse();
+    let args = parse_args();
 
+    // the standard output is for the results of the commands
     let subscriber = tracing_subscriber::registry().with(
         tracing_subscriber::fmt::layer()
             .compact()
-            .with_ansi(stdout().is_terminal())
+            .with_ansi(stderr().is_terminal())
             .with_file(true)
-            .with_line_number(true),
+            .with_line_number(true)
+            .with_writer(stderr),
     );
 
     #[cfg(debug_assertions)]
@@ -94,13 +114,17 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
 
     match args.command {
-        Command::Decode(d) => self::decode::decode_files(&d),
+        Command::Manifest(args) => run_async(&runtime, self::manifest::manifest_main(&args)),
 
-        Command::Download(d) => run_async(&runtime, self::download::download_assets(&d)),
+        Command::Asset(args) => match args.command {
+            AssetCommand::Download(args) => {
+                run_async(&runtime, self::asset::download::download_assets(&args))
+            }
+        },
 
-        Command::Unpack(e) => self::unpack::unpack_files(&e),
+        Command::Bundle(args) => self::bundle::bundle_main(&args),
 
-        Command::Manifest(m) => run_async(&runtime, self::manifest::manifest_main(&m)),
+        Command::Decode(args) => self::decode::decode_main(&args),
     }?;
 
     Ok(())
