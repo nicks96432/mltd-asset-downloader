@@ -126,6 +126,14 @@ fn is_up_to_date(output_dir: &Path, name: &str, size: u64) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
 }
 
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn download_task<P>(
     asset_info: AssetInfo,
     output_path: P,
@@ -223,13 +231,12 @@ pub async fn download_assets(args: &DownloaderArgs) -> Result<()> {
             async move {
                 let result = match safe_join(&args.output_dir, name) {
                     Ok(output_path) => {
-                        match tokio::task::spawn(download_task(
+                        let mut handle = AbortOnDrop(tokio::task::spawn(download_task(
                             asset_info,
                             output_path,
                             multi_progress,
-                        ))
-                        .await
-                        {
+                        )));
+                        match (&mut handle.0).await {
                             Ok(r) => r.map_err(anyhow::Error::from),
                             Err(e) => Err(anyhow::Error::from(e)),
                         }

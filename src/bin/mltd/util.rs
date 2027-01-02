@@ -40,10 +40,10 @@ pub async fn fetch_manifest(
     let manifest_info = AssetInfo::manifest(platform, version).await?;
 
     let asset = Asset::download(manifest_info.clone(), None).await?;
-    let raw = asset.data.clone();
+    let raw = save_path.is_some().then(|| asset.data.clone());
     let manifest: Manifest = asset.try_into()?;
 
-    if let Some(path) = save_path {
+    if let (Some(path), Some(raw)) = (save_path, raw) {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             tokio::fs::create_dir_all(parent)
                 .await

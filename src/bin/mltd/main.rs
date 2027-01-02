@@ -53,6 +53,28 @@ enum Command {
     Manifest(self::manifest::ManifestArgs),
 }
 
+fn run_async<F: std::future::Future<Output = Result<()>>>(
+    runtime: &tokio::runtime::Runtime,
+    fut: F,
+) -> Result<()> {
+    let interrupted = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::warn!(error = ?e, "failed to listen for Ctrl+C");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    runtime.block_on(async {
+        tokio::select! {
+            result = fut => result,
+            () = interrupted => {
+                tracing::warn!("interrupted, cleaning up");
+                Err(anyhow::anyhow!("interrupted"))
+            }
+        }
+    })
+}
+
 fn main() -> Result<()> {
     let args = Cli::parse();
 
@@ -89,9 +111,7 @@ fn main() -> Result<()> {
         Command::Decode(d) => self::decode::decode_files(&d),
 
         #[cfg(feature = "download")]
-        Command::Download(d) => {
-            runtime.block_on(async { self::download::download_assets(&d).await })
-        }
+        Command::Download(d) => run_async(&runtime, self::download::download_assets(&d)),
 
         #[cfg(feature = "unpack")]
         Command::Unpack(e) => {
@@ -99,7 +119,7 @@ fn main() -> Result<()> {
             self::unpack::unpack_files(&e)
         }
 
-        Command::Manifest(m) => runtime.block_on(async { self::manifest::manifest_main(&m).await }),
+        Command::Manifest(m) => run_async(&runtime, self::manifest::manifest_main(&m)),
     }?;
 
     Ok(())
