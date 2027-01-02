@@ -51,10 +51,10 @@ jobs:
             export name=$name.exe
 
             export LIBCLANG_PATH=$(dirname "$(which clang.exe)")
-            cargo build --profile dist
+            cargo build -p mltd --profile dist
             mv target/dist/mltd.exe "target/dist/$name"
           else
-            cargo build --profile dist
+            cargo build -p mltd --profile dist
             mv target/dist/mltd "target/dist/$name"
           fi
 
@@ -74,9 +74,54 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  wasm:
+    name: Build WebAssembly component
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: true
+
+      - uses: $/.github/actions/setup-build-env
+        with:
+          ffmpeg: "false"
+
+      - uses: $/.github/actions/setup-wasi-sdk
+
+      - name: Build
+        id: build
+        run: |
+          name=mltd-wasm-git-$(git describe --tags --dirty).wasm
+          cargo build -p mltd-wasm --profile dist --target wasm32-wasip2
+          mv target/wasm32-wasip2/dist/mltd_wasm.wasm "target/wasm32-wasip2/dist/$name"
+
+          echo "name=$name" >> $GITHUB_OUTPUT
+        shell: bash
+
+      - name: attest
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: target/wasm32-wasip2/dist/${{ steps.build.outputs.name }}
+
+      - name: Publish artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: target/wasm32-wasip2/dist/${{ steps.build.outputs.name }}
+          archive: false
+          if-no-files-found: error
+
   release:
     name: Draft release
-    needs: build
+    needs: [build, wasm]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
 
@@ -89,10 +134,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Rename binaries
+      # mltd-git-<version>-<target> and mltd-wasm-git-<version>.wasm
+      - name: Rename artifacts
         run: |
-          for f in dist/mltd-git-*; do
-            mv "$f" "dist/mltd-${f#dist/mltd-git-}"
+          for f in dist/mltd-*; do
+            mv "$f" "${f/-git-/-}"
           done
         shell: bash
 

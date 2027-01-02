@@ -7,7 +7,7 @@ default-members = ["crates/mltd"]
 version = "4.0.0"
 edition = "2024"
 rust-version = "1.96"
-repository = "https://github.com/nicks96432/mltd-asset-downloader"
+repository = "https://github.com/nicks96432/mltd-tools"
 license = "MIT"
 
 [workspace.dependencies]
@@ -63,14 +63,14 @@ non_snake_case_packages = "allow"
 pedantic = "warn"
 restriction = "warn"
 
-[workspace.lints.rust]
-unsafe_code = "warn"
-
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 # uninlined args are more readable
 uninlined_format_args = "allow"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
 
 [profile.dev]
 split-debuginfo = "unpacked"

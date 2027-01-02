@@ -1,0 +1,39 @@
+name: Setup WASI SDK
+description: Install the Rust target and the WASI SDK to build the WebAssembly component on Linux
+
+inputs:
+  version:
+    description: Major version of the WASI SDK to install
+    default: "34"
+
+runs:
+  using: composite
+  steps:
+    - name: Install wasm target
+      shell: bash
+      run: rustup target add wasm32-wasip2
+
+    - name: Cache wasi-sdk
+      id: wasi-sdk-cache
+      uses: actions/cache@v6.1.0
+      with:
+        path: wasi-sdk
+        key: wasi-sdk-${{ inputs.version }}-x86_64-linux
+
+    - name: Install wasi-sdk
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        if [ "${{ steps.wasi-sdk-cache.outputs.cache-hit }}" != "true" ]; then
+          name=wasi-sdk-$VERSION.0-x86_64-linux
+          curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
+            --connect-timeout 30 --output wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$VERSION/$name.tar.gz"
+          tar xzf wasi-sdk.tar.gz
+          rm wasi-sdk.tar.gz
+          mv "$name" wasi-sdk
+        fi
+
+        echo "WASI_SDK_PATH=$PWD/wasi-sdk" >> "$GITHUB_ENV"
+        echo "$PWD/wasi-sdk/bin" >> "$GITHUB_PATH"

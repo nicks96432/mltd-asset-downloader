@@ -20,7 +20,7 @@ These features are already implemented in the existing Rust workspace:
 - **Manifest & downloads**: fetch version metadata via `api.matsurihi.me`, parse and diff MessagePack manifests, download bundles from the asset CDN.
 - **Pure-Rust Unity unpacking via `rabex`**: extract `TextAsset`, `Texture2D`, and `Sprite` (including puzzle reconstruction and 4-koma strip assembly).
 - **Media decoding**: AES-192-CBC text decryption and ADX2 (`.acb`/`.awb`) audio decoding via `vgmstream` and FFmpeg.
-- **WebAssembly component**: exposes text decryption, manifest parsing/diffing, basic Unity unpacking, and audio decoding for browser and cross-language use.
+- **WebAssembly component** (`mltd:tools@4.0.0`): exposes text decryption, manifest parsing/diffing, Unity unpacking with puzzle and 4-koma composition, and audio decoding (including separate `.awb` files) for browser and cross-language use.
 
 ## Repository & Architecture Strategy
 
@@ -39,11 +39,12 @@ These features are already implemented in the existing Rust workspace:
 
 Lay the groundwork so the library, server, and future code can share types together.
 
-- [ ] Release v3.0 (with the `AssetRipper` backend deprecated) before beginning v4 development; remove `AssetRipper` in v4.0.
+- [x] Release v3.0 (with the `AssetRipper` backend deprecated) before beginning v4 development; remove `AssetRipper` in v4.0.
 - [ ] Rename the repository from `mltd-asset-downloader` to `mltd-tools` and update docs, badges, and release/versioning conventions.
-- [ ] Prototype Phase 1.1 first to validate API design, then split core functionality into focused workspace crates (`mltd-assets`, `mltd-unity`, `mltd-decode`, `mltd-protocol`, `mltd-wasm`), with `mltd` as the CLI / facade crate.
-- [ ] Build a schema/codegen pipeline (pure Rust first, falling back to another language only if needed) from client metadata dumps to generate:
-  - MonoBehaviour TypeTree definitions (needed to deserialize stripped `MonoBehaviour` objects).
+- [x] Split core functionality into focused workspace crates (`mltd-assets`, `mltd-unity`, `mltd-decode`, `mltd-wasm`), with `mltd` as the CLI / facade crate. `mltd-protocol` comes with Phase 2.
+- [x] Prototype Phase 1.1 to validate API design: `mltd-unity` reads `MonoBehaviour` objects with the type trees in the bundles, and a `TypeTreeProvider` can supply the missing ones.
+- [ ] *(Deferred to Phase 2)* Build a schema/codegen pipeline (preferably from Il2CppDumper output) from client metadata dumps to generate:
+  - MonoBehaviour TypeTree definitions (needed only for stripped files such as `data.unity3d` in the APK; bundles from the asset CDN contain their type trees).
   - Typed Rust request/response models for the game's JSON-RPC 2.0 API.
 
 ## Phase 1: Expanded Asset & Unity Object Export (Near-Term Focus)

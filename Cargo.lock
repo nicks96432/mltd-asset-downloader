@@ -1532,6 +1532,7 @@ dependencies = [
  "assert_fs",
  "cbc",
  "ffmpeg-next",
+ "mltd-unity",
  "pbkdf2",
  "rayon",
  "sha1",
