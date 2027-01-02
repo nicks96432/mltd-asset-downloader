@@ -1,0 +1,22 @@
+[package]
+name = "mltd-util"
+version.workspace = true
+description = "File and name helpers that the crates of the MLTD tools share"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+# writes files through temporary files
+fs = ["dep:tempfile"]
+
+[dependencies]
+sanitize-filename.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

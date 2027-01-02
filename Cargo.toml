@@ -14,6 +14,7 @@ license = "MIT"
 mltd-assets = { path = "crates/mltd-assets", default-features = false }
 mltd-decode = { path = "crates/mltd-decode", default-features = false }
 mltd-unity = { path = "crates/mltd-unity" }
+mltd-util = { path = "crates/mltd-util" }
 vgmstream = { path = "crates/vgmstream" }
 vgmstream-sys = { path = "crates/vgmstream-sys" }
 
@@ -43,6 +44,7 @@ rayon = "1.12.0"
 regex = { version = "1.13.2", default-features = false, features = ["perf", "std"] }
 reqwest = { version = "0.13.6", default-features = false, features = ["default-tls", "charset", "json", "query", "stream", "zstd"] }
 rmp-serde = "1.3.1"
+sanitize-filename = "0.8.0-beta.1"
 serde = { version = "1.0.230", features = ["derive"] }
 sha1 = "0.11.0"
 tempfile = "3.27.0"

@@ -11,11 +11,9 @@ pub mod audio;
 mod error;
 #[cfg(feature = "text")]
 pub mod text;
-#[cfg(any(feature = "ffmpeg", feature = "text"))]
-mod util;
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use self::error::{Error, ErrorKind};
 
@@ -33,6 +31,28 @@ pub enum AssetKind {
 
     /// An encrypted text file, see [`ENCRYPTED_TEXT_EXTENSIONS`].
     EncryptedText,
+}
+
+/// Removes the `.bytes` extension that Unity adds to text assets.
+///
+/// # Example
+///
+/// ```
+/// use std::path::Path;
+///
+/// use mltd_decode::strip_bytes;
+///
+/// assert_eq!(strip_bytes(Path::new("a/song.acb.bytes")), Path::new("a/song.acb"));
+/// assert_eq!(strip_bytes(Path::new("a/new_1.txt")), Path::new("a/new_1.txt"));
+/// assert_eq!(strip_bytes(Path::new("a/name")), Path::new("a/name"));
+/// ```
+#[must_use]
+pub fn strip_bytes(path: &Path) -> PathBuf {
+    if path.extension() == Some(OsStr::new("bytes")) {
+        path.with_extension("")
+    } else {
+        path.to_owned()
+    }
 }
 
 /// Returns the extension of `path` if it is valid UTF-8.
@@ -59,10 +79,8 @@ fn extension(path: &Path) -> &str {
 /// ```
 #[must_use]
 pub fn asset_kind(path: &Path) -> Option<AssetKind> {
-    let ext = match extension(path) {
-        "bytes" => path.file_stem().map(Path::new).map(extension).unwrap_or_default(),
-        ext => ext,
-    };
+    let path = strip_bytes(path);
+    let ext = extension(&path);
 
     if AUDIO_EXTENSIONS.contains(&ext) {
         Some(AssetKind::Audio)
@@ -71,4 +89,15 @@ pub fn asset_kind(path: &Path) -> Option<AssetKind> {
     } else {
         None
     }
+}
+
+/// Shows the logs of this crate in the tests.
+#[cfg(all(test, feature = "ffmpeg"))]
+pub(crate) fn init_test_logger() {
+    // fails if another test did this
+    let _ = tracing_subscriber::fmt()
+        .compact()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_test_writer()
+        .try_init();
 }

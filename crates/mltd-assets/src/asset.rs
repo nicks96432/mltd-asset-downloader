@@ -8,8 +8,9 @@ use std::str::FromStr;
 use {
     crate::error::Result,
     crate::net::{Error as NetworkError, MatsuriApiClient},
-    crate::util::{Progress, ProgressReadAdapter, persist, safe_join, temp_file_for},
+    crate::util::{Progress, ProgressReadAdapter, safe_join},
     futures_util::TryStreamExt,
+    mltd_util::fs::{persist, temp_file_for},
     reqwest::header::HeaderMap,
     std::io::{self, Cursor},
     std::path::Path,
@@ -283,7 +284,7 @@ impl Asset<'_> {
         let mut temp_path = temp_file_for(output, ".part")
             .map_err(|e| Repr::io("download asset to", Some(output), e))?;
 
-        tracing::debug!(output = ?output, "saving asset");
+        tracing::debug!(output = %output.display(), "saving asset");
 
         let result = async {
             let mut out = BufWriter::new(File::create(&temp_path).await?);

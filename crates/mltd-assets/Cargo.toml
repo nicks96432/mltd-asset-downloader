@@ -13,20 +13,20 @@ download = [
   "dep:futures-util",
   "dep:pin-project-lite",
   "dep:reqwest",
-  "dep:tempfile",
   "dep:tokio",
   "dep:tokio-util",
+  "mltd-util/fs",
 ]
 
 [dependencies]
 ahash.workspace = true
 futures-util = { workspace = true, optional = true }
 linked-hash-map.workspace = true
+mltd-util.workspace = true
 pin-project-lite = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 rmp-serde.workspace = true
 serde.workspace = true
-tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
@@ -34,7 +34,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 predicates.workspace = true
-tempfile.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]

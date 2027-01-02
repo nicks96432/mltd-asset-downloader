@@ -16,15 +16,15 @@ ffmpeg = [
   "audio",
   "dep:ahash",
   "dep:ffmpeg-next",
+  "dep:mltd-util",
   "dep:rayon",
-  "dep:tempfile",
   "dep:tracing",
 ]
 # encrypts and decrypts text
 text = [
   "dep:aes",
   "dep:cbc",
-  "dep:tempfile",
+  "dep:mltd-util",
   "dep:tracing",
 ]
 
@@ -33,8 +33,8 @@ aes = { workspace = true, optional = true }
 ahash = { workspace = true, optional = true }
 cbc = { workspace = true, optional = true }
 ffmpeg-next = { workspace = true, optional = true }
+mltd-util = { workspace = true, features = ["fs"], optional = true }
 rayon = { workspace = true, optional = true }
-tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }
 vgmstream = { workspace = true, optional = true }
@@ -44,7 +44,6 @@ assert_fs.workspace = true
 mltd-unity.workspace = true
 pbkdf2.workspace = true
 sha1.workspace = true
-tempfile.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]

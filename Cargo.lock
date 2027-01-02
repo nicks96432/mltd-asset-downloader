@@ -1491,6 +1491,7 @@ dependencies = [
  "mltd-assets",
  "mltd-decode",
  "mltd-unity",
+ "mltd-util",
  "predicates",
  "rayon",
  "tempfile",
@@ -1509,12 +1510,12 @@ dependencies = [
  "ahash",
  "futures-util",
  "linked-hash-map",
+ "mltd-util",
  "pin-project-lite",
  "predicates",
  "reqwest",
  "rmp-serde",
  "serde",
- "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -1532,10 +1533,10 @@ dependencies = [
  "cbc",
  "ffmpeg-next",
  "mltd-unity",
+ "mltd-util",
  "pbkdf2",
  "rayon",
  "sha1",
- "tempfile",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1548,6 +1549,7 @@ version = "4.0.0-beta.1"
 dependencies = [
  "ahash",
  "image",
+ "mltd-util",
  "rabex",
  "regex",
  "serde",
@@ -1556,6 +1558,14 @@ dependencies = [
  "thiserror",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "mltd-util"
+version = "4.0.0-beta.1"
+dependencies = [
+ "sanitize-filename",
+ "tempfile",
 ]
 
 [[package]]
@@ -2167,6 +2177,12 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "sanitize-filename"
+version = "0.8.0-beta.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af3f54729717b02404d51dc4226746ae973a0e18b30945eafd4860ca89a000b9"
 
 [[package]]
 name = "schannel"
@@ -2806,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "vgmstream-sys"
-version = "4.0.0+vgmstream-r2168-26-g68021534"
+version = "4.0.0-beta.1+vgmstream-r2168-26-g68021534"
 dependencies = [
  "bindgen",
  "cmake",

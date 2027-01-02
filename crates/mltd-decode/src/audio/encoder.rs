@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ffmpeg_next::Rescale;
 use ffmpeg_next::codec::Capabilities;
 use ffmpeg_next::format::Sample;
-use tempfile::TempPath;
+use mltd_util::fs::{TempPath, persist, temp_file_for};
+use mltd_util::sanitize_file_name;
 use vgmstream::{StreamFile, VgmStream};
 
 use super::{AudioDecodeError, open_subsong};
 use crate::error::{Repr, Result};
-use crate::util::{persist, temp_file_for};
 
 /// HCA key used to decrypt MLTD audio asset.
 pub const MLTD_HCA_KEY: u64 = 765_765_765_765_765;
@@ -24,11 +24,6 @@ pub const MLTD_HCA_KEY: u64 = 765_765_765_765_765;
 ///
 /// Most filesystems accept 255 bytes or characters in a filename.
 const MAX_OUTPUT_NAME_LEN: usize = 200;
-
-/// Replaces the characters of `name` that are not allowed in a file name.
-fn sanitize_file_name(name: &str) -> String {
-    name.replace(|c: char| c.is_control() || "<>:\"/\\|?*".contains(c), "_")
-}
 
 /// Minimum bit rate of the `FFmpeg` AAC encoder in bits per second.
 pub(super) const MIN_AAC_BIT_RATE: i64 = 8000;
@@ -153,7 +148,7 @@ pub(super) fn output_name(prefix: &str, stream_name: &str, subsong_index: usize)
                 [..prefix.floor_char_boundary(MAX_OUTPUT_NAME_LEN.saturating_sub(suffix.len()))];
             format!("{prefix}{suffix}")
         }
-        name if name.len() <= MAX_OUTPUT_NAME_LEN => name,
+        name if name.len() <= MAX_OUTPUT_NAME_LEN => name.into_owned(),
         name => {
             let name = &name[..name.floor_char_boundary(MAX_OUTPUT_NAME_LEN)];
             match name.rsplit_once("; ") {
@@ -847,7 +842,7 @@ fn choose_sample_rate(supported: &[i32], wanted: i32) -> i32 {
 mod tests {
     use super::*;
     use crate::audio::fixtures::{TestDir, acb, awb, tone};
-    use crate::util::init_test_logger;
+    use crate::init_test_logger;
 
     fn test_acb() -> Vec<u8> {
         acb(&awb(&[tone(440)]))
