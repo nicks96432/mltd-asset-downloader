@@ -10,7 +10,7 @@
 
 English | [繁體中文](README.zh-TW.md)
 
-Tools to download, unpack and decode the game assets of THE iDOLM@STER® MILLION LIVE! THEATER DAYS (MLTD), written in Rust.
+Tools related to the game assets of THE iDOLM@STER® MILLION LIVE! THEATER DAYS (MLTD), written in Rust.
 
 ## Why
 
