@@ -9,7 +9,7 @@ use predicates::prelude::*;
 use crate::{ROOT, asset, mltd, wav_audio};
 
 /// The first line of `bundle list`.
-const LIST_HEADER: &str = "BUNDLE\tCLASS\tPATH_ID\tNAME\tORIGINAL_PATH\n";
+const LIST_HEADER: &str = "BUNDLE\tCLASS\tPATH_ID\tNAME\tORIGINAL_PATH\tSCRIPT\n";
 
 /// Returns the width and height of a PNG file.
 fn png_size(path: &Path) -> (u32, u32) {
@@ -140,9 +140,9 @@ fn test_unsupported_image_format_is_rejected() {
 /// The objects of `tests/test_text.unity3d` in `bundle list`.
 fn text_objects(bundle: &str) -> String {
     format!(
-        "{bundle}\tAssetBundle\t1\tcard_blst_014mir0034_zh.gtx.unity3d\t\n\
+        "{bundle}\tAssetBundle\t1\tcard_blst_014mir0034_zh.gtx.unity3d\t\t\n\
          {bundle}\tTextAsset\t8837977186565107881\tcard_blst_014mir0034_zh.gtx\t\
-         assets/imas/resources/textassets/zh/commu/card/card_blst_014mir0034_zh.gtx.bytes\n"
+         assets/imas/resources/textassets/zh/commu/card/card_blst_014mir0034_zh.gtx.bytes\t\n"
     )
 }
 
@@ -168,7 +168,7 @@ fn test_list_has_the_bundle_of_each_object() {
     let output = String::from_utf8(output).unwrap();
 
     let rows: Vec<Vec<_>> = output.lines().skip(1).map(|l| l.split('\t').collect()).collect();
-    assert!(rows.iter().all(|row| row.len() == 5));
+    assert!(rows.iter().all(|row| row.len() == 6));
 
     // the bundles are in the order of the arguments
     let count = |bundle| rows.iter().filter(|row| row[0] == bundle).count();
@@ -183,7 +183,79 @@ fn test_list_has_the_bundle_of_each_object() {
         "6659568351502440238",
         "014mir0011_0",
         "assets/imas/resources/card/014mir0011_0.png",
+        "",
     ]));
+}
+
+#[test]
+fn test_list_class() {
+    let classes = |args: &[&str]| {
+        let output = mltd(&["bundle", "list", "tests/test_image.unity3d"])
+            .arg("tests/test_text.unity3d")
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let output = String::from_utf8(output).unwrap();
+        let rows = output.lines().skip(1);
+        rows.map(|row| row.split('\t').nth(1).unwrap().to_owned()).collect::<Vec<_>>()
+    };
+
+    assert_eq!(classes(&["--class", "Texture2D"]), ["Texture2D"]);
+    for args in [
+        ["--class", "TextAsset,Texture2D"].as_slice(),
+        &["--class", "Texture2D", "--class", "TextAsset"],
+    ] {
+        assert_eq!(classes(args), ["Texture2D", "TextAsset"]);
+    }
+}
+
+#[test]
+fn test_unpack_class() {
+    // the class replaces the default classes
+    for (class, expected) in [
+        ("TextAsset", "assets/imas/resources/textassets"),
+        ("Texture2D", "assets/imas/resources/card"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        mltd(&["bundle", "unpack", "tests/test_text.unity3d", "tests/test_image.unity3d"])
+            .args(["--class", class])
+            .args([OsStr::new("-o"), dir.path().as_os_str()])
+            .assert()
+            .success();
+
+        let resources = std::fs::read_dir(dir.child("assets/imas/resources").path()).unwrap();
+        let paths: Vec<_> = resources.map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(paths, [dir.child(expected).path()]);
+    }
+}
+
+#[test]
+fn test_invalid_class_is_rejected() {
+    for command in ["list", "unpack"] {
+        for class in ["Mesh", "texture2d", "TextAsset,", ""] {
+            // the value is rejected before the files are searched
+            mltd(&["bundle", command, "missing.unity3d", "--class", class])
+                .assert()
+                .code(2)
+                .stdout(predicate::str::is_empty())
+                .stderr(predicate::str::contains("[possible values: TextAsset, Texture2D"));
+        }
+    }
+}
+
+#[test]
+fn test_help_of_class() {
+    mltd(&["bundle", "unpack", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[default: TextAsset,Texture2D"));
+    mltd(&["bundle", "list", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("- `SCRIPT`: "));
 }
 
 #[test]

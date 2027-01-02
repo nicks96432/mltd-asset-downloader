@@ -26,6 +26,10 @@ pub enum BundleCommand {
     /// - `NAME`: the name of the object, which can be empty
     /// - `ORIGINAL_PATH`: the path of the object before it was bundled, which is empty if the bundle
     ///   does not record it
+    /// - `SCRIPT`: the class name of the script of a `MonoBehaviour`, which is empty for the other
+    ///   objects, and if the script is not in the bundle or cannot be read
+    ///
+    /// All objects are in the list, unless `--class` selects some of them.
     ///
     /// Control characters are escaped, for example a tab becomes `\t`.
     #[command(verbatim_doc_comment)]

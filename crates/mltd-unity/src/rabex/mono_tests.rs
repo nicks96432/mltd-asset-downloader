@@ -1,11 +1,11 @@
-//! Tests of [`RabexBundle::mono_behaviour`] with synthetic bundles.
+//! Tests of the methods that read `MonoBehaviour` objects with synthetic bundles.
 
 use std::borrow::Cow;
 use std::io::Cursor;
 
 use rabex::files::bundlefile::{BundleFileBuilder, CompressionType};
-use rabex::files::serializedfile::build_common_offset_map;
 use rabex::files::serializedfile::builder::SerializedFileBuilder;
+use rabex::files::serializedfile::{SerializedType, build_common_offset_map};
 use rabex::objects::pptr::FileId;
 use rabex::objects::{ClassId, ClassIdType, PPtr};
 use rabex::typetree::TypeTreeProvider as _;
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{RabexBundle, RabexExtractor};
 use crate::typetree::{Script, TypeTreeNode, TypeTreeProvider, UnityVersion};
-use crate::{Bundle, ErrorKind, Object, init_test_logger};
+use crate::{Bundle, Class, ErrorKind, Object, init_test_logger};
 
 const UNITY_VERSION: &str = "2022.3.0f1";
 
@@ -251,4 +251,89 @@ fn test_other_class() {
     let bundle = RabexExtractor::new().load_bytes(bundle(true)).unwrap();
     let script = bundle.objects().iter().find(|o| o.class.name() == "MonoScript").unwrap();
     assert!(bundle.mono_behaviour::<Player>(script).is_err());
+    assert_eq!(bundle.script(script).unwrap_err().kind(), ErrorKind::Bundle);
+}
+
+fn script(class_name: &str) -> Script {
+    Script {
+        assembly_name: "Assembly-CSharp.dll".to_owned(),
+        namespace: "Game".to_owned(),
+        class_name: class_name.to_owned(),
+    }
+}
+
+#[test]
+fn test_script() {
+    init_test_logger();
+
+    for embed_type_trees in [true, false] {
+        let bundle = RabexExtractor::new().load_bytes(bundle(embed_type_trees)).unwrap();
+        for (name, class_name) in [("hero", "Player"), ("slime", "Enemy")] {
+            let object = find(&bundle, name);
+            assert_eq!(object.class, Class::MonoBehaviour);
+            assert_eq!(bundle.script(&object).unwrap(), Some(script(class_name)));
+        }
+    }
+}
+
+/// Makes a bundle that has `MonoBehaviour` objects, but its metadata does not have their scripts.
+///
+/// The name of an object tells what its script is.
+fn bundle_without_script_types() -> Vec<u8> {
+    let version = UNITY_VERSION.parse().unwrap();
+    let tpk = TypeTreeCache::embedded();
+    let common = build_common_offset_map(&tpk.inner, &version);
+    let mut file = SerializedFileBuilder::new(&version, &tpk, &common, true);
+
+    let player = file.add_object(&mono_script("Player")).unwrap();
+    let damaged = file.get_next_path_id();
+    let type_id = file.add_type_uncached(SerializedType::simple(
+        ClassId::MonoScript,
+        Some(tpk.get_typetree_node(ClassId::MonoScript, &version).unwrap().into_owned()),
+    ));
+    // the length of the name is larger than the file
+    let data = Cow::Owned(vec![0xff, 0xff, 0xff, 0x7f]);
+    file.add_object_untyped_with(damaged, ClassId::MonoScript, type_id, data).unwrap();
+    let missing_file = file.get_or_insert_external("archive:/CAB-3/CAB-3");
+
+    let tree = script_tree(enemy_fields(), &version);
+    let type_id =
+        file.add_type_uncached(SerializedType::simple(ClassId::MonoBehaviour, Some(tree)));
+    for (name, pointer) in [
+        ("player", PPtr::local(player)),
+        ("damaged", PPtr::local(damaged)),
+        ("null", PPtr::null()),
+        ("missing object", PPtr::local(99)),
+        ("missing file", PPtr::new(missing_file, player)),
+        ("missing external", PPtr::new(FileId::new(9), player)),
+    ] {
+        let object = EnemyData {
+            m_GameObject: PPtr::default(),
+            m_Enabled: 1,
+            m_Script: pointer,
+            m_Name: name.to_owned(),
+            hp: 7,
+        };
+        file.add_monobehaviour_with_type(&object, type_id).unwrap();
+    }
+
+    let mut bundle = BundleFileBuilder::unityfs(8, &version);
+    bundle.add_file("CAB-1", Cursor::new(file.write_vec().unwrap())).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    bundle.write(&mut bytes, CompressionType::None).unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn test_script_from_object() {
+    init_test_logger();
+
+    let bundle = RabexExtractor::new().load_bytes(bundle_without_script_types()).unwrap();
+    assert_eq!(bundle.script(&find(&bundle, "player")).unwrap(), Some(script("Player")));
+    for name in ["null", "missing object", "missing file", "missing external"] {
+        assert_eq!(bundle.script(&find(&bundle, name)).unwrap(), None, "{name}");
+    }
+
+    let error = bundle.script(&find(&bundle, "damaged")).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Bundle);
 }

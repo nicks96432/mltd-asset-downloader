@@ -21,6 +21,7 @@ use image::DynamicImage;
 
 pub use self::error::{Error, ErrorKind};
 pub use self::rabex::RabexExtractor;
+pub use self::typetree::Script;
 use crate::error::Result;
 
 /// Class of an [`Object`].
@@ -38,6 +39,9 @@ pub enum Class {
 
     /// A region of a texture.
     Sprite,
+
+    /// The data of a script, which is a component of a game object or an asset.
+    MonoBehaviour,
 
     /// Any other class with its name.
     Other(String),
@@ -61,6 +65,7 @@ impl Class {
             "TextAsset" => Self::TextAsset,
             "Texture2D" => Self::Texture2D,
             "Sprite" => Self::Sprite,
+            "MonoBehaviour" => Self::MonoBehaviour,
             other => Self::Other(other.to_owned()),
         }
     }
@@ -82,6 +87,7 @@ impl Class {
             Self::TextAsset => "TextAsset",
             Self::Texture2D => "Texture2D",
             Self::Sprite => "Sprite",
+            Self::MonoBehaviour => "MonoBehaviour",
             Self::Other(name) => name,
         }
     }
@@ -196,6 +202,15 @@ pub trait Bundle {
     ///
     /// This method fails if the object cannot be read.
     fn sprite(&self, object: &Object) -> Result<Sprite>;
+
+    /// Gets the script of a [`Class::MonoBehaviour`].
+    ///
+    /// Returns [`None`] if the object has no script, or if the script is not in this bundle.
+    ///
+    /// # Errors
+    ///
+    /// This method fails if the object or its script cannot be read.
+    fn script(&self, object: &Object) -> Result<Option<Script>>;
 }
 
 /// Shows the logs of this crate in the tests.

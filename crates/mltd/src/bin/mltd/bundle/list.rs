@@ -1,18 +1,20 @@
+use std::collections::BTreeSet;
 use std::io::{BufWriter, ErrorKind, Write, stdout};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use clap::Args;
-use mltd::pipeline::list_objects;
-use mltd::unity::{Object, RabexExtractor};
+use mltd::pipeline::{AssetClass, ListedObject, list_objects};
+use mltd::unity::RabexExtractor;
 use rayon::ThreadPoolBuilder;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
+use crate::args::ClassArgs;
 use crate::util::{default_parallel, escape_control, glob_files};
 
 /// Names of the columns.
-const HEADER: [&str; 5] = ["BUNDLE", "CLASS", "PATH_ID", "NAME", "ORIGINAL_PATH"];
+const HEADER: [&str; 6] = ["BUNDLE", "CLASS", "PATH_ID", "NAME", "ORIGINAL_PATH", "SCRIPT"];
 
 /// Number of bundles that each thread reads before their objects are written.
 const BUNDLES_PER_THREAD: usize = 16;
@@ -24,6 +26,9 @@ pub struct BundleListArgs {
     #[arg(value_name = "PATH", num_args = 1.., required = true)]
     input_paths: Vec<String>,
 
+    #[command(flatten)]
+    classes: ClassArgs,
+
     /// The number of bundles to read at the same time
     #[arg(short = 'P', long, value_name = "COUNT", default_value_t = default_parallel())]
     parallel: NonZeroUsize,
@@ -33,29 +38,36 @@ pub struct BundleListArgs {
 fn write_objects(
     writer: &mut impl Write,
     bundle: &Path,
-    objects: &[Object],
+    objects: &[ListedObject],
 ) -> std::io::Result<()> {
     let bundle = bundle.to_string_lossy();
     let bundle = escape_control(&bundle);
 
-    for object in objects {
+    for ListedObject { object, script } in objects {
         writeln!(
             writer,
-            "{bundle}\t{}\t{}\t{}\t{}",
+            "{bundle}\t{}\t{}\t{}\t{}\t{}",
             escape_control(object.class.name()),
             object.path_id,
             escape_control(&object.name),
             escape_control(object.orig_path.as_deref().unwrap_or_default()),
+            escape_control(script.as_ref().map_or("", |script| &script.class_name)),
         )?;
     }
 
     Ok(())
 }
 
-/// Lists the objects of `files` to `writer` in the order of `files`.
+/// Lists the objects of `files` that are of one of the `classes` to `writer`, in the order of `files`.
+/// If `classes` is [`None`], all the objects are listed.
 ///
 /// Returns the number of bundles that cannot be read. Fails only if the list cannot be written.
-fn write_list(writer: &mut impl Write, files: &[PathBuf], parallel: NonZeroUsize) -> Result<usize> {
+fn write_list(
+    writer: &mut impl Write,
+    files: &[PathBuf],
+    classes: Option<&BTreeSet<AssetClass>>,
+    parallel: NonZeroUsize,
+) -> Result<usize> {
     let threads = ThreadPoolBuilder::new()
         .num_threads(parallel.get())
         .build()
@@ -71,7 +83,10 @@ fn write_list(writer: &mut impl Write, files: &[PathBuf], parallel: NonZeroUsize
             let results: Vec<_> = threads.install(|| {
                 batch
                     .par_iter()
-                    .map_init(|| extractor.clone(), |extractor, path| list_objects(extractor, path))
+                    .map_init(
+                        || extractor.clone(),
+                        |extractor, path| list_objects(extractor, path, classes),
+                    )
                     .collect()
             });
 
@@ -104,7 +119,10 @@ fn write_list(writer: &mut impl Write, files: &[PathBuf], parallel: NonZeroUsize
 pub fn list_bundles(args: &BundleListArgs) -> Result<()> {
     let files = glob_files(&args.input_paths)?;
 
-    let failed = write_list(&mut BufWriter::new(stdout().lock()), &files, args.parallel)?;
+    let classes = Some(args.classes.to_set()).filter(|classes| !classes.is_empty());
+
+    let mut writer = BufWriter::new(stdout().lock());
+    let failed = write_list(&mut writer, &files, classes.as_ref(), args.parallel)?;
     if failed > 0 {
         return Err(anyhow!("failed to list {failed} file(s)"));
     }
@@ -114,14 +132,16 @@ pub fn list_bundles(args: &BundleListArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use mltd::unity::Class;
+    use mltd::unity::{Class, Object};
 
     use super::*;
 
     #[test]
     fn test_write_objects_escapes_control_characters() {
         let object = |name: &str, orig_path: Option<&str>| {
-            Object::new(0, -1, Class::TextAsset, name.to_owned(), orig_path.map(str::to_owned))
+            let orig_path = orig_path.map(str::to_owned);
+            let object = Object::new(0, -1, Class::TextAsset, name.to_owned(), orig_path);
+            ListedObject { object, script: None }
         };
         let objects = [object("a\tb\nc\u{1b}", Some("資產/a b")), object("", None)];
 
@@ -130,8 +150,8 @@ mod tests {
 
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "dir\\new.unity3d\tTextAsset\t-1\ta\\tb\\nc\\u{1b}\t資產/a b\n\
-             dir\\new.unity3d\tTextAsset\t-1\t\t\n"
+            "dir\\new.unity3d\tTextAsset\t-1\ta\\tb\\nc\\u{1b}\t資產/a b\t\n\
+             dir\\new.unity3d\tTextAsset\t-1\t\t\t\n"
         );
     }
 
@@ -149,6 +169,6 @@ mod tests {
             }
         }
 
-        assert_eq!(write_list(&mut Closed, &[], NonZeroUsize::MIN).unwrap(), 0);
+        assert_eq!(write_list(&mut Closed, &[], None, NonZeroUsize::MIN).unwrap(), 0);
     }
 }
