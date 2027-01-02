@@ -49,7 +49,6 @@ tempfile = "3.27.0"
 texture2ddecoder = "0.1.2"
 thiserror = "2.0.31"
 tokio = { version = "1.55.1", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal"] }
-tokio-test = "0.4.6"
 tokio-util = { version = "0.7.20", features = ["compat"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "fmt", "smallvec", "std"] }

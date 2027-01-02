@@ -121,10 +121,11 @@ impl MatsuriApiClient {
     /// ```no_run
     /// use mltd_assets::net::MatsuriApiClient;
     ///
-    /// tokio_test::block_on(async {
+    /// #[tokio::main]
+    /// async fn main() {
     ///     let versions = MatsuriApiClient::new().get_all_asset_versions().await.unwrap();
     ///     println!("{} asset versions", versions.len());
-    /// });
+    /// }
     /// ```
     pub async fn get_all_asset_versions(&self) -> Result<Vec<AssetVersion>> {
         let url = concat!(endpoint!(), "/version/assets");
@@ -144,10 +145,11 @@ impl MatsuriApiClient {
     /// ```no_run
     /// use mltd_assets::net::MatsuriApiClient;
     ///
-    /// tokio_test::block_on(async {
+    /// #[tokio::main]
+    /// async fn main() {
     ///     let asset_version = MatsuriApiClient::new().get_asset_version(1).await.unwrap();
     ///     assert_eq!(asset_version.version, 1);
-    /// });
+    /// }
     /// ```
     #[inline]
     pub async fn get_asset_version(&self, version: u64) -> Result<AssetVersion> {
@@ -165,9 +167,10 @@ impl MatsuriApiClient {
     /// ```no_run
     /// use mltd_assets::net::MatsuriApiClient;
     ///
-    /// tokio_test::block_on(async {
+    /// #[tokio::main]
+    /// async fn main() {
     ///     let asset_version = MatsuriApiClient::new().latest_asset_version().await.unwrap().version;
-    /// });
+    /// }
     /// ```
     pub async fn latest_asset_version(&self) -> Result<AssetVersion> {
         let version_info: VersionInfo =

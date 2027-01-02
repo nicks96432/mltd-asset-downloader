@@ -58,13 +58,14 @@ impl AssetInfo {
     /// ```no_run
     /// use mltd_assets::asset::{AssetInfo, Platform};
     ///
-    /// tokio_test::block_on(async {
+    /// #[tokio::main]
+    /// async fn main() {
     ///     let latest = AssetInfo::manifest(Platform::Android, None).await.unwrap();
     ///     println!("latest manifest: {}", latest.filename);
     ///
     ///     let v1 = AssetInfo::manifest(Platform::IOS, Some(1)).await.unwrap();
     ///     assert_eq!(v1.version.version, 1);
-    /// });
+    /// }
     /// ```
     pub async fn manifest(platform: Platform, version: Option<u64>) -> Result<Self> {
         let client = MatsuriApiClient::new();
@@ -162,7 +163,8 @@ impl Asset<'_> {
     /// use mltd_assets::asset::{Asset, AssetInfo, Platform};
     /// use mltd_assets::net::MatsuriApiClient;
     ///
-    /// tokio_test::block_on(async {
+    /// #[tokio::main]
+    /// async fn main() {
     ///     let asset_version = MatsuriApiClient::new().latest_asset_version().await.unwrap();
     ///     let asset_info = AssetInfo {
     ///         filename: asset_version.manifest_filename.clone(),
@@ -172,7 +174,7 @@ impl Asset<'_> {
     ///
     ///     let asset = Asset::download(asset_info, None).await.unwrap();
     ///     println!("asset size: {}", asset.data.len());
-    /// });
+    /// }
     /// ```
     pub async fn download(
         asset_info: AssetInfo,
@@ -231,7 +233,8 @@ impl Asset<'_> {
     /// use mltd_assets::asset::{Asset, AssetInfo, Platform};
     /// use mltd_assets::net::MatsuriApiClient;
     ///
-    /// tokio_test::block_on(async {
+    /// #[tokio::main]
+    /// async fn main() {
     ///     let asset_version = MatsuriApiClient::new().latest_asset_version().await.unwrap();
     ///     let asset_info = AssetInfo {
     ///         filename: asset_version.manifest_filename.clone(),
@@ -240,7 +243,7 @@ impl Asset<'_> {
     ///     };
     ///
     ///     Asset::download_to_file(&asset_info, Some(Path::new("asset.unity3d")), None).await.unwrap();
-    /// });
+    /// }
     /// ```
     pub async fn download_to_file(
         asset_info: &AssetInfo,

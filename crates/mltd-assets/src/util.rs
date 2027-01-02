@@ -61,7 +61,8 @@ impl<'p, R: AsyncRead> ProgressReadAdapter<'p, R> {
     ///     }
     /// }
     ///
-    /// tokio_test::block_on(async {
+    /// #[tokio::main]
+    /// async fn main() {
     ///     let mut counter = Counter::default();
     ///     let mut reader = ProgressReadAdapter::new(&b"Hello, world!"[..], Some(&mut counter));
     ///
@@ -70,7 +71,7 @@ impl<'p, R: AsyncRead> ProgressReadAdapter<'p, R> {
     ///     drop(reader);
     ///
     ///     assert_eq!(counter.0, 13);
-    /// });
+    /// }
     /// ```
     pub fn new(inner: R, progress: Option<&'p mut dyn Progress>) -> Self {
         Self { inner, progress }
