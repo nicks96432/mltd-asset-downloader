@@ -61,7 +61,10 @@ pub fn sanitize_path(path: &str) -> String {
 ///
 /// use mltd_util::safe_join;
 ///
-/// assert_eq!(safe_join(Path::new("out"), "assets/imas/a.png"), Some("out/assets/imas/a.png".into()));
+/// assert_eq!(
+///     safe_join(Path::new("out"), "assets/imas/a.png"),
+///     Some("out/assets/imas/a.png".into())
+/// );
 /// assert_eq!(safe_join(Path::new("out"), "../a.png"), None);
 /// ```
 #[must_use]

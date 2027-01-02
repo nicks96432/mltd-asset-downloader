@@ -6,7 +6,6 @@ use aes::Aes192;
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::{Decryptor, Encryptor};
-use mltd_util::fs::{persist, temp_file_for};
 use thiserror::Error as ThisError;
 
 use crate::error::{Error, Repr, Result};
@@ -154,10 +153,7 @@ pub fn decrypt_file(input: &Path, output: &Path) -> Result<()> {
     let cipher = std::fs::read(input).map_err(|e| Repr::io("read text", Some(input), e))?;
     let plaintext = decrypt_text(&cipher)?;
 
-    let io_error = |e| Repr::io("write text", Some(output), e);
-    let mut temp_path = temp_file_for(output, ".part").map_err(io_error)?;
-    std::fs::write(&temp_path, plaintext).map_err(io_error)?;
-    persist(&mut temp_path, output).map_err(io_error)?;
+    mltd_util::fs::write(output, plaintext).map_err(|e| Repr::io("write text", Some(output), e))?;
 
     Ok(())
 }

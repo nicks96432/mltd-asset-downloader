@@ -31,8 +31,7 @@ pub async fn fetch_manifest(
                 .with_context(|| format!("cannot create directory {}", parent.display()))?;
         }
         tracing::debug!(output = %path.display(), "saving manifest");
-        tokio::fs::write(path, &raw)
-            .await
+        mltd_util::fs::write(path, &raw)
             .with_context(|| format!("cannot save manifest to {}", path.display()))?;
     }
 

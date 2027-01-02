@@ -44,9 +44,40 @@ pub fn persist(temp_path: &mut TempPath, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Writes `data` to `path`, and replaces the existing file.
+///
+/// If this function fails, the existing file does not change.
+///
+/// # Errors
+///
+/// This function fails if the file cannot be written, or if its directory does not exist.
+pub fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
+    let mut temp_path = temp_file_for(path, ".part")?;
+    std::fs::write(&temp_path, data)?;
+
+    persist(&mut temp_path, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        for data in ["old", "new"] {
+            write(&path, data).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
+        }
+
+        // a directory cannot be replaced, and the temporary file is removed
+        let occupied = dir.path().join("dir");
+        std::fs::create_dir(&occupied).unwrap();
+        std::fs::write(occupied.join("b.txt"), "b").unwrap();
+        write(&occupied, "data").unwrap_err();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn test_persist_long_path() {
