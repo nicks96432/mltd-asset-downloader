@@ -27,6 +27,7 @@ impl From<mltd_unity::Error> for Error {
             // the component reads no files, so only the decompression of a bundle causes `Io`
             UnityErrorKind::Bundle | UnityErrorKind::Io => ErrorKind::InvalidData,
             UnityErrorKind::TypeTree => ErrorKind::TypeTree,
+            UnityErrorKind::Unsupported => ErrorKind::Unsupported,
             _ => ErrorKind::Other,
         };
 
@@ -71,7 +72,7 @@ pub struct Bundle {
     inner: RabexBundle,
 
     /// The sprites with their indices, which are read when a texture is solved.
-    sprites: OnceCell<Vec<(usize, mltd_unity::Sprite)>>,
+    sprites: OnceCell<Result<Vec<(usize, mltd_unity::Sprite)>, Error>>,
 }
 
 impl Bundle {
@@ -92,15 +93,20 @@ impl Bundle {
         Ok(object)
     }
 
-    /// Gets the sprites of the bundle, without the ones that cannot be read.
-    fn sprites(&self) -> &[(usize, mltd_unity::Sprite)] {
-        self.sprites.get_or_init(|| {
+    /// Gets the sprites of the bundle.
+    ///
+    /// This method fails if any of them cannot be read, because the texture of that sprite is not
+    /// known. Thus it can be a piece of any puzzle in the bundle.
+    fn sprites(&self) -> Result<&[(usize, mltd_unity::Sprite)], Error> {
+        let sprites = self.sprites.get_or_init(|| {
             let objects = self.inner.objects().iter().enumerate();
             objects
                 .filter(|(_, object)| object.class == Class::Sprite)
-                .filter_map(|(i, object)| Some((i, self.inner.sprite(object).ok()?)))
+                .map(|(i, object)| Ok((i, self.inner.sprite(object)?)))
                 .collect()
-        })
+        });
+
+        sprites.as_deref().map_err(Clone::clone)
     }
 }
 
@@ -162,7 +168,7 @@ impl GuestBundle for Bundle {
     fn solved_pngs(&self, index: u32) -> Result<Vec<Vec<u8>>, Error> {
         let texture = self.object(index, &Class::Texture2D)?;
         let objects = self.inner.objects();
-        let sprites: Vec<_> = self.sprites().iter().map(|&(i, s)| (&objects[i], s)).collect();
+        let sprites: Vec<_> = self.sprites()?.iter().map(|&(i, s)| (&objects[i], s)).collect();
 
         solve_texture(&self.inner, texture, &sprites)?
             .iter()

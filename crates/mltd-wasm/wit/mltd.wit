@@ -80,9 +80,10 @@ interface unity {
         not-found,
         /// The image cannot be encoded, for example because it is empty.
         encode,
-        /// A type tree cannot be used to read an object.
+        /// A type tree does not exist or cannot be used to read an object.
         type-tree,
-        /// This version of the component cannot do the operation.
+        /// This version of the component cannot do the operation, for example because it cannot decode
+        /// the format of a texture.
         unsupported,
         /// All other errors.
         other,
@@ -103,7 +104,7 @@ interface unity {
         /// Unity class name, e.g. `TextAsset` or `Texture2D`.
         class: string,
         name: string,
-        /// Original asset path before bundling.
+        /// Original asset path before bundling, or none if the bundle does not record it.
         orig-path: option<string>,
     }
 
@@ -174,6 +175,9 @@ interface unity {
         /// If the sprites of the texture are the pieces of a known puzzle, the result is the solved
         /// images. For example, the texture of a card has 2 images. If not, the result is the image
         /// from `texture-png`. If the texture is empty, the result is an empty list.
+        ///
+        /// This function fails if any sprite of the bundle cannot be read, because the sprite can be
+        /// a piece of the puzzle. To get the texture as it is, use `texture-png`.
         ///
         /// Malformed texture data can cause a trap.
         solved-pngs: func(index: u32) -> result<list<list<u8>>, error>;

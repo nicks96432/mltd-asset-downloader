@@ -245,6 +245,18 @@ const tests = {
 		throwsKind("wrong-class", () => bundle.sprite(index));
 		throwsKind("not-found", () => bundle.comicPng("ex4c_00000"));
 	},
+	"bundle does not hide a sprite that it cannot read": () => {
+		// damages one sprite
+		const data = Buffer.from(read("test_image.unity3d"));
+		data[3425] ^= 0xff;
+		const bundle = unity.Bundle.load(data, undefined);
+		const texture = find(bundle, "014mir0011_0", "Texture2D");
+
+		throwsKind("invalid-data", () => bundle.solvedPngs(texture.index));
+		// the error is the same the second time
+		throwsKind("invalid-data", () => bundle.solvedPngs(texture.index));
+		assertSameImage(bundle.texturePng(texture.index), "test_image.png");
+	},
 	"a trap stops the instance only": () => {
 		// malformed texture data, as in the tests of mltd-unity
 		const data = Buffer.from(read("test_image.unity3d"));
