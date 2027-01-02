@@ -54,7 +54,10 @@ Options:
       for more options.
     - On Linux, if your distribution does not have FFmpeg 9.x, you can download a `shared`
       build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases).
-    - On MacOS, use `brew install ffmpeg`.
+    - On MacOS with Apple silicon, use `brew install ffmpeg`.
+    - Homebrew just [dropped support for Intel Macs](https://brew.sh/2026/09/13/homebrew-7.0.0/), so we use 
+      [MacPorts](https://www.macports.org/install.php) instead. Use `sudo port install ffmpeg`.
+      The executable cannot use FFmpeg from Homebrew.
 3. Download [AssetRipper](https://github.com/AssetRipper/AssetRipper) to extract
    assets in case it cannot extract files successfully (deprecated — will be removed in v4.0)
     - decompress the zip file and rename the folder to `./AssetRipper`.
@@ -69,7 +72,7 @@ The following tools are required:
 - cmake >= 3.6 (for vgmstream)
 - clang (for bindgen) ([installation guide](https://rust-lang.github.io/rust-bindgen/requirements.html))
 
-    remember to set `LIBCLANG_PATH` environment variable on Windows
+    Remember to set `LIBCLANG_PATH` environment variable on Windows.
 
 - pkg-config (Linux/MacOS)
 - FFmpeg 9.x shared library in your `PATH` (Windows) or `LD_LIBRARY_PATH` (Linux/MacOS)

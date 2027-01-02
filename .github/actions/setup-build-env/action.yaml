@@ -53,14 +53,36 @@ runs:
         NAME: ${{ steps.ffmpeg.outputs.name }}
         ARCHIVE: ${{ steps.ffmpeg.outputs.archive }}
       run: |
+        if [ "${{ runner.os }}" = "macOS" ] && [ "${{ runner.arch }}" = "X64" ]; then
+          # Homebrew has no FFmpeg bottle for Intel Macs, so use MacPorts
+          pkg=MacPorts-2.12.7-26-Tahoe.pkg
+          curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
+            --connect-timeout 30 --output "$RUNNER_TEMP/$pkg" \
+            "https://github.com/macports/macports-base/releases/download/v2.12.7/$pkg"
+          echo "588f14ccd3c6199559a070a80e6cddd6871721a08cc434775bf54378fd667910  $RUNNER_TEMP/$pkg" |
+            shasum -a 256 -c -
+          sudo installer -pkg "$RUNNER_TEMP/$pkg" -target /
+          # -b fails if there is no prebuilt archive, instead of building from source
+          sudo /opt/local/bin/port -N -b install ffmpeg
+
+          # do not add /opt/local/lib to the search path, because it has other libraries with the
+          # same names as the libraries of macOS, such as libiconv
+          dir=$RUNNER_TEMP/ffmpeg
+          mkdir -p "$dir/lib" "$dir/include"
+          ln -s /opt/local/lib/lib{avcodec,avformat,avutil,swresample}*.dylib "$dir/lib"
+          ln -s /opt/local/include/lib{avcodec,avformat,avutil,swresample} "$dir/include"
+
+          echo "FFMPEG_DIR=$dir" >> "$GITHUB_ENV"
+          exit
+        fi
+
         if [ "${{ runner.os }}" = "macOS" ]; then
           brew install ffmpeg
           exit
         fi
 
         if [ "${{ steps.ffmpeg-cache.outputs.cache-hit }}" != "true" ]; then
-          # --fail makes curl retry on HTTP errors, instead of saving the error page as the archive
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 10 \
+          curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
             --connect-timeout 30 --output "$ARCHIVE" \
             "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$ARCHIVE"
 
